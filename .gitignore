@@ -216,3 +216,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Custom
+/Data/
+/.venv/
+/outputs/
+__pycache__/
+.ipynb_checkpoints/
+.pytest_cache/
+*.pt
+*.pth
+/.venv/
