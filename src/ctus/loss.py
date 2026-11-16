@@ -1,4 +1,5 @@
 import torch
+import torch.nn.functional as F
 
 
 def ct_cell_grid(grid_shape, device):
@@ -57,3 +58,28 @@ def matching_loss(log_assignment, target_cells, matched, ct_grid_shape, beta=1.0
     total_weight = weights.sum() + (~matched).sum()
 
     return -(matched_total + unmatched_total) / total_weight
+
+
+def segmentation_loss(kidney_logits, kidney_fraction):
+    """
+    Loss for the kidney segmentation target: binary cross-entropy plus soft Dice.
+
+    Cross-entropy alone is dominated by the many background cells (the kidney
+    fills only a few percent of a CT crop); the Dice term balances this.
+
+    Parameters
+    ----------
+    kidney_logits : torch.Tensor
+        Network output, one score per cell, shape (B, 1, ...).
+
+    kidney_fraction : torch.Tensor
+        Share of each cell that is kidney (0 to 1), same shape.
+    """
+
+    cross_entropy = F.binary_cross_entropy_with_logits(kidney_logits, kidney_fraction)
+
+    probability = kidney_logits.sigmoid()
+    overlap = (probability * kidney_fraction).sum()
+    dice = (2 * overlap + 1) / (probability.sum() + kidney_fraction.sum() + 1)
+
+    return cross_entropy + (1 - dice)

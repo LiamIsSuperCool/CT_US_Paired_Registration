@@ -6,6 +6,12 @@ via Local Descriptors Learning".
     into a grid of 32-dimensional descriptors at 1/8 of the input resolution.
     The same class builds the 2D network (US slices) and the 3D network (CT).
 
+  - Optionally, each network also predicts which cells are kidney
+    (segmentation as a second training target). This pushes the networks
+    to learn what kidney tissue looks like in each modality, instead of
+    memorising patient-specific texture. The paper suggests this in its
+    conclusion; it is not part of the published method.
+
   - match_scores: compares every US descriptor with every CT descriptor
     (dot product), adds a learned "sink" for points that have no match,
     and turns the scores into match probabilities with a dual softmax.
@@ -74,9 +80,12 @@ class FeatureNet(nn.Module):
 
     descriptor_size : int
         Length of each output descriptor (32 in the paper).
+
+    segmentation : bool
+        Also predict a kidney score for every cell (see forward_with_segmentation).
     """
 
-    def __init__(self, dimensions, channels=(8, 16, 32, 64, 96, 128), descriptor_size=32):
+    def __init__(self, dimensions, channels=(8, 16, 32, 64, 96, 128), descriptor_size=32, segmentation=False):
         super().__init__()
         Conv, _ = layers_for(dimensions)
 
@@ -100,7 +109,13 @@ class FeatureNet(nn.Module):
         # Final 1x1 convolution that produces the descriptors
         self.head = Conv(channels[3], descriptor_size, kernel_size=1)
 
-    def forward(self, image):
+        # Optional 1x1 convolution that gives one kidney score (logit) per cell
+        if segmentation:
+            self.segmentation_head = Conv(channels[3], 1, kernel_size=1)
+
+    def features(self, image):
+        """The decoder output at 1/8 resolution, shared by both heads."""
+
         # Run the encoder and remember every resolution level
         levels = []
         x = image
@@ -116,7 +131,19 @@ class FeatureNet(nn.Module):
             x = F.interpolate(x, size=skip.shape[2:], mode="nearest")
             x = block(torch.cat([x, skip], dim=1))
 
-        return self.head(x)
+        return x
+
+    def forward(self, image):
+        """Descriptors only (used for matching)."""
+
+        return self.head(self.features(image))
+
+    def forward_with_segmentation(self, image):
+        """Descriptors and kidney logits, from the same features (used in training)."""
+
+        x = self.features(image)
+
+        return self.head(x), self.segmentation_head(x)
 
 
 class MatchingModel(nn.Module):
@@ -125,11 +152,11 @@ class MatchingModel(nn.Module):
     and the learned sink score alpha.
     """
 
-    def __init__(self, channels=(8, 16, 32, 64, 96, 128), descriptor_size=32):
+    def __init__(self, channels=(8, 16, 32, 64, 96, 128), descriptor_size=32, segmentation=False):
         super().__init__()
 
-        self.us_net = FeatureNet(2, channels, descriptor_size)
-        self.ct_net = FeatureNet(3, channels, descriptor_size)
+        self.us_net = FeatureNet(2, channels, descriptor_size, segmentation)
+        self.ct_net = FeatureNet(3, channels, descriptor_size, segmentation)
 
         # Score given to "no match" (the sink row and column of the score matrix)
         self.sink_score = nn.Parameter(torch.tensor(1.0))
