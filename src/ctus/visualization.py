@@ -120,7 +120,7 @@ def plot_orthogonal_landmarks(image, mask, landmarks, landmark_number=1, toleran
     if image.shape != mask.shape:
         raise ValueError("Image and mask shapes do not match.")
 
-    if not np.allclose(image.affine, mask.affine, atol=1e-4):
+    if not np.allclose(image.affine, mask.affine, atol=1e-4, rtol=0):
         raise ValueError("Image and mask affines do not match.")
 
     if tolerance_mm < 0:
@@ -196,3 +196,235 @@ def plot_orthogonal_landmarks(image, mask, landmarks, landmark_number=1, toleran
 
     plt.tight_layout()
     plt.show()
+
+def plot_registered_segmentations(ct_image, ct_mask, us_mask, ct_landmarks, transform, landmark_number=1, radius_mm=75.0, title="Registration"):
+    """
+    Overlay a transformed ultrasound segmentation onto
+    three orthogonal CT slices.
+
+    The transform must map US physical coordinates to
+    CT physical coordinates.
+    """
+
+    if ct_landmarks.shape != (7,3):
+        raise ValueError("Expected seven CT landmarks.")
+
+    if not 1 <= landmark_number <= 7:
+        raise ValueError("landmark_number must be between 1 and 7.")
+    
+    if transform.shape != (4,4) or not np.isfinite(transform).all():
+        raise ValueError("Expected a finite 4x4 transform.")
+
+    if not np.allclose(transform[3], [0,0,0,1]):
+        raise ValueError("Invalid homogeneous transformation.")
+
+    if ct_image.shape != ct_mask.shape:
+        raise ValueError("CT image and mask shapes do not match:")
+
+    if not np.allclose(ct_image.affine, ct_mask.affine, atol=1e-4, rtol=0):
+        raise ValueError("CT image and mask affine do not match.")
+
+    if radius_mm <= 0:
+        raise ValueError("radius_mm must be positive.")
+
+    # Locate the selected CT landmark in voxel coordinates.
+    ct_landmark_voxels = nib.affines.apply_affine(np.linalg.inv(ct_image.affine), ct_landmarks)
+
+    centre = ct_landmark_voxels[landmark_number - 1]
+    centre_index = np.rint(centre).astype(int)
+
+    if np.any(centre_index < 0) or np.any(centre_index >= np.asarray(ct_image.shape)):
+        raise ValueError("Selected landmark is outside the CT volume.")
+
+    # Convert CT voxel corrdinates into US voxel coordinates.
+    # Transform direction: CT voxel -> CT physical -> US physical -> US voxel
+    ct_to_us_voxel = (
+        np.linalg.inv(us_mask.affine)
+        @ np.linalg.inv(transform)
+        @ ct_image.affine
+    )
+
+    # Physical voxel sizes along the CT axes.
+    spacing = np.linalg.norm(ct_image.affine[:3, :3], axis=0)
+
+    view_names = ("Sagittal", "Coronal", "Axial")
+
+    fig, axes = plt.subplots(1, 3, figsize=(18, 6))
+
+    for axis in range(3):
+
+        # Select the two axes displayed in this view.
+        display_axes = [i for i in range(3) if i != axis]
+
+        # Calculate the display region around the landmark.
+        starts = {}
+        stops = {}
+
+        for dim in display_axes:
+            half_width = int(np.ceil(radius_mm / spacing[dim]))
+
+            starts[dim] = max(
+                0, int(centre_index[dim]) - half_width
+            )
+
+            stops[dim] = min(
+                ct_image.shape[dim],
+                int(centre_index[dim]) + half_width + 1
+            )
+
+        # Extract the cropped CT image and segmentation.
+        selection = [slice(None)] * 3
+        selection[axis] = int(centre_index[axis])
+
+        for dim in display_axes:
+            selection[dim] = slice(starts[dim], stops[dim])
+
+        selection = tuple(selection)
+
+        ct_slice = np.asarray(
+            ct_image.dataobj[selection],
+            dtype=np.float32
+        )
+
+        ct_mask_slice = (
+            np.asarray(ct_mask.dataobj[selection]) > 0.5
+        )
+
+        # Construct the CT voxel grid for this slice.
+        x_values = np.arange(
+            starts[display_axes[0]],
+            stops[display_axes[0]]
+        )
+
+        y_values = np.arange(
+            starts[display_axes[1]],
+            stops[display_axes[1]]
+        )
+
+        xx, yy = np.meshgrid(
+            x_values, y_values, indexing="ij"
+        )
+
+        ct_grid = np.zeros(xx.shape + (3,), dtype=np.float64)
+
+        ct_grid[..., axis] = centre_index[axis]
+        ct_grid[..., display_axes[0]] = xx
+        ct_grid[..., display_axes[1]] = yy
+
+        # Find the corresponding US voxel for each CT pixel.
+        us_coordinates = nib.affines.apply_affine(
+            ct_to_us_voxel,
+            ct_grid.reshape(-1, 3)
+        )
+
+        # Nearest-neighbour sampling for segmentation labels.
+        us_indices = np.rint(us_coordinates).astype(int)
+
+        us_shape = np.asarray(us_mask.shape)
+
+        valid = np.all(
+            (us_indices >= 0) & (us_indices < us_shape),
+            axis=1
+        )
+
+        sampled_us = np.zeros(len(us_indices), dtype=bool)
+
+        if np.any(valid):
+
+            valid_indices = us_indices[valid]
+
+            # Read only the ultrasound region needed for this view.
+            lower = valid_indices.min(axis=0)
+            upper = valid_indices.max(axis=0) + 1
+
+            us_selection = tuple(
+                slice(int(a), int(b))
+                for a, b in zip(lower, upper)
+            )
+
+            us_region = np.asarray(
+                us_mask.dataobj[us_selection]
+            )
+
+            local_indices = valid_indices - lower
+
+            sampled_us[valid] = (
+                us_region[
+                    local_indices[:, 0],
+                    local_indices[:, 1],
+                    local_indices[:, 2]
+                ] > 0.5
+            )
+
+        us_mask_slice = sampled_us.reshape(xx.shape)
+
+        # Plot the CT image.
+        ax = axes[axis]
+
+        ax.imshow(
+            ct_slice.T,
+            cmap="gray",
+            origin="lower",
+            extent=(
+                x_values[0] - 0.5,
+                x_values[-1] + 0.5,
+                y_values[0] - 0.5,
+                y_values[-1] + 0.5
+            )
+        )
+
+        # Draw the original CT segmentation boundary.
+        if ct_mask_slice.any() and not ct_mask_slice.all():
+            ax.contour(
+                x_values,
+                y_values,
+                ct_mask_slice.T.astype(float),
+                levels=[0.5],
+                colors="lime",
+                linewidths=1.5
+            )
+
+        # Draw the transformed ultrasound segmentation boundary.
+        if us_mask_slice.any() and not us_mask_slice.all():
+            ax.contour(
+                x_values,
+                y_values,
+                us_mask_slice.T.astype(float),
+                levels=[0.5],
+                colors="magenta",
+                linewidths=1.5
+            )
+
+        # Mark the selected CT landmark.
+        ax.scatter(
+            centre[display_axes[0]],
+            centre[display_axes[1]],
+            color="yellow",
+            marker="x",
+            s=65,
+            zorder=4
+        )
+
+        # Preserve physical proportions.
+        ax.set_aspect(
+            spacing[display_axes[1]]
+            / spacing[display_axes[0]]
+        )
+
+        ax.set_title(
+            f"{view_names[axis]} | Slice {centre_index[axis]}"
+        )
+
+        ax.set_xlabel(f"CT voxel axis {display_axes[0]}")
+        ax.set_ylabel(f"CT voxel axis {display_axes[1]}")
+
+    fig.suptitle(
+        f"{title} | Landmark {landmark_number}\n"
+        "CT mask: green | Transformed US mask: magenta"
+    )
+
+    plt.tight_layout()
+    plt.show()
+
+    return fig, axes
+
