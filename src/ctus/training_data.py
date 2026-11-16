@@ -46,8 +46,8 @@ class KidneyCase:
     same patient, and the ground-truth US -> CT transform.
     """
 
-    # CT volumes already loaded, by patient ID, so that the left and right
-    # kidney of one patient share a single copy in memory
+    # CT volumes (and kidney masks) already loaded, by patient ID, so that the
+    # left and right kidney of one patient share a single copy in memory
     loaded_ct = {}
 
     def __init__(self, preprocessed_root, kidney_id):
@@ -59,9 +59,10 @@ class KidneyCase:
         if patient_id not in KidneyCase.loaded_ct:
             ct_image = nib.load(preprocessed_root / "CT" / f"{patient_id}_imgCT.nii.gz")
             ct = normalise_ct(np.asarray(ct_image.dataobj, dtype=np.float32)).astype(np.float16)
-            KidneyCase.loaded_ct[patient_id] = (ct, ct_image.affine)
+            ct_mask = np.asarray(nib.load(preprocessed_root / "CT" / f"{patient_id}_maskCT.nii.gz").dataobj).astype(np.uint8)
+            KidneyCase.loaded_ct[patient_id] = (ct, ct_image.affine, ct_mask)
 
-        self.ct, self.ct_affine = KidneyCase.loaded_ct[patient_id]
+        self.ct, self.ct_affine, self.ct_mask = KidneyCase.loaded_ct[patient_id]
 
         us_image = nib.load(preprocessed_root / "US" / f"{kidney_id}_imgUS.nii.gz")
         self.us = normalise_us(np.asarray(us_image.dataobj, dtype=np.float32)).astype(np.float32)
@@ -128,6 +129,17 @@ def random_polygon_crop(fan, rng, number_of_corners=8):
     return fan & inside
 
 
+def cut_cube(volume, start, size, fill_value):
+    """Cut a cube of `size` voxels starting at `start`, padding with fill_value where the volume ends."""
+
+    stop = start + size
+    cube = volume[start[0]:stop[0], start[1]:stop[1], start[2]:stop[2]]
+
+    padding = [(0, size - length) for length in cube.shape]
+
+    return np.pad(cube, padding, constant_values=fill_value)
+
+
 def crop_ct(case, centre_world, crop_size):
     """
     Cut a cube of crop_size voxels out of the CT, centred near centre_world.
@@ -143,14 +155,29 @@ def crop_ct(case, centre_world, crop_size):
     start = np.round(centre_voxel - crop_size / 2).astype(int)
     start = np.clip(start, 0, np.maximum(np.array(case.ct.shape) - crop_size, 0))
 
-    stop = start + crop_size
-    crop = case.ct[start[0]:stop[0], start[1]:stop[1], start[2]:stop[2]]
-
-    # Pad if the CT is smaller than the crop along some axis
-    padding = [(0, crop_size - size) for size in crop.shape]
-    crop = np.pad(crop, padding, constant_values=normalise_ct(-1000.0))
+    crop = cut_cube(case.ct, start, crop_size, fill_value=normalise_ct(-1000.0))
 
     return crop, start
+
+
+def kidney_fraction_per_cell(mask):
+    """
+    Share of every descriptor cell that is kidney, for the segmentation target.
+
+    Descriptor cell k sits at pixel 8k, so it covers pixels 8k-4 to 8k+3
+    along every axis. Works for 2D frames and 3D crops.
+    """
+
+    half = CELL_SIZE // 2
+    cells = [length // CELL_SIZE for length in mask.shape]
+
+    padded = np.pad(mask.astype(np.float32), half)
+    padded = padded[tuple(slice(0, n * CELL_SIZE) for n in cells)]
+
+    # Reshape (24*8, 32*8) into (24, 8, 32, 8) and average every 8x8 block
+    blocks = padded.reshape([size for n in cells for size in (n, CELL_SIZE)])
+
+    return blocks.mean(axis=tuple(range(1, 2 * len(cells), 2)))
 
 
 def augment_intensities(frame, ct_crop, rng):
@@ -182,6 +209,8 @@ def make_training_example(case, rng, ct_crop_size=160, kidney_probability=0.8,
         ct_crop       (1, S, S, S)  float32 image
         target_cells  (N, 3) position of each US cell's true match, in CT-crop cell units
         matched       (N,)   True when the US cell has a true match inside the CT crop
+        us_kidney     (1, 24, 32)       share of each US cell that is kidney
+        ct_kidney     (1, S/8, S/8, S/8) share of each CT cell that is kidney
     where N = number of cells of the US descriptor grid (24 x 32 = 768).
     """
 
@@ -214,6 +243,10 @@ def make_training_example(case, rng, ct_crop_size=160, kidney_probability=0.8,
 
     frame = frame * fan
 
+    # Kidney in the frame (zero where the fan was cropped away, since the
+    # network cannot see the kidney there)
+    frame_kidney = (sample_volume(case.us_mask.astype(np.float32), case.us_affine, world, order=1) > 0.5) & fan
+
     # World position (US space) and fan membership of each descriptor cell
     cell_world = world[::CELL_SIZE, ::CELL_SIZE].reshape(-1, 3)
     cell_in_fan = fan[::CELL_SIZE, ::CELL_SIZE].reshape(-1)
@@ -230,6 +263,7 @@ def make_training_example(case, rng, ct_crop_size=160, kidney_probability=0.8,
     centre = centre + rng.uniform(-max_crop_shift_mm, max_crop_shift_mm, 3)
 
     ct_crop, crop_start = crop_ct(case, centre, ct_crop_size)
+    ct_kidney = cut_cube(case.ct_mask, crop_start, ct_crop_size, fill_value=0)
 
     if augment:
         frame, ct_crop = augment_intensities(frame, ct_crop, rng)
@@ -247,4 +281,6 @@ def make_training_example(case, rng, ct_crop_size=160, kidney_probability=0.8,
         "ct_crop": ct_crop[None].astype(np.float32),
         "target_cells": target_cells.astype(np.float32),
         "matched": cell_in_fan & inside_crop,
+        "us_kidney": kidney_fraction_per_cell(frame_kidney)[None].astype(np.float32),
+        "ct_kidney": kidney_fraction_per_cell(ct_kidney)[None].astype(np.float32),
     }

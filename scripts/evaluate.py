@@ -98,7 +98,8 @@ def main():
 
     checkpoint = torch.load(output_folder / "model.pt", map_location="cuda")
     network_size = checkpoint["arguments"].get("network_size", "standard")
-    model = MatchingModel(channels=NETWORK_SIZES[network_size]).cuda()
+    use_segmentation = checkpoint["arguments"].get("segmentation_weight", 0.0) > 0
+    model = MatchingModel(channels=NETWORK_SIZES[network_size], segmentation=use_segmentation).cuda()
     model.load_state_dict(checkpoint["model"])
     model.eval()
 

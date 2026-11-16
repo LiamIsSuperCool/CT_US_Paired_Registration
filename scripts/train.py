@@ -7,10 +7,14 @@ the model is trained on the other four folds.
 Run from the project root, for example:
     .venv/bin/python scripts/train.py --run-name run2 --test-fold 1 --steps 20000
 
+With kidney segmentation as a second training target (run 3):
+    .venv/bin/python scripts/train.py --run-name run3_segmentation --test-fold 1 --segmentation-weight 1.0
+
 Outputs (in outputs/<run-name>/fold_<k>/):
     model.pt          the trained weights and the settings used
     training_log.csv  every 100 steps: the loss
                       every 1000 steps: match accuracy on training and held-out kidneys
+                      (and, with segmentation, the kidney Dice on held-out kidneys)
 
 Match accuracy = share of US cells whose best-matching CT cell lies within
 15 mm of the true position, using a CT crop around the kidney and frames
@@ -33,7 +37,7 @@ project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(project_root / "src"))
 
 from ctus.dataset import discover_pairs
-from ctus.loss import ct_cell_grid, matching_loss
+from ctus.loss import ct_cell_grid, matching_loss, segmentation_loss
 from ctus.model import MatchingModel, match_scores
 from ctus.training_data import CV_FOLDS, KidneyCase, make_training_example
 
@@ -107,6 +111,30 @@ def match_accuracy(model, examples, within_cells=1.5):
     return 100 * correct / max(total, 1)
 
 
+def segmentation_dice(model, examples):
+    """Kidney Dice (%) of the US and CT networks on the given examples, at cell resolution."""
+
+    model.eval()
+    overlap = {"us": 0.0, "ct": 0.0}
+    size = {"us": 0.0, "ct": 0.0}
+
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+        for example in examples:
+            for name, network, image, truth in (
+                    ("us", model.us_net, example["us_frame"], example["us_kidney"]),
+                    ("ct", model.ct_net, example["ct_crop"], example["ct_kidney"])):
+                _, logits = network.forward_with_segmentation(torch.from_numpy(image)[None].cuda())
+                predicted = (logits[0] > 0).float()
+                truth = torch.from_numpy(truth).cuda() > 0.5
+
+                overlap[name] += (predicted * truth).sum().item()
+                size[name] += predicted.sum().item() + truth.sum().item()
+
+    model.train()
+
+    return {name: 100 * 2 * overlap[name] / max(size[name], 1) for name in ("us", "ct")}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run-name", required=True, help="name of the output folder for this experiment")
@@ -117,6 +145,8 @@ def main():
     parser.add_argument("--network-size", default="small", choices=NETWORK_SIZES.keys())
     parser.add_argument("--ct-crop-size", type=int, default=192, help="CT cube size in voxels (1.25 mm each)")
     parser.add_argument("--beta", type=float, default=1.0, help="fall-off of the soft target weights, per cell")
+    parser.add_argument("--segmentation-weight", type=float, default=0.0,
+                        help="weight of the kidney segmentation loss (0 = no segmentation, as in the paper)")
     parser.add_argument("--workers", type=int, default=8)
     arguments = parser.parse_args()
 
@@ -144,15 +174,18 @@ def main():
                         persistent_workers=True)
 
     device = "cuda"
-    model = MatchingModel(channels=NETWORK_SIZES[arguments.network_size]).to(device)
+    use_segmentation = arguments.segmentation_weight > 0
+    model = MatchingModel(channels=NETWORK_SIZES[arguments.network_size], segmentation=use_segmentation).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=arguments.learning_rate)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=arguments.steps)
 
     log_file = open(output_folder / "training_log.csv", "w", newline="")
     log = csv.writer(log_file)
-    log.writerow(["step", "loss", "matched_cells_per_frame", "train_accuracy_pct", "heldout_accuracy_pct", "seconds"])
+    log.writerow(["step", "loss", "segmentation_loss", "matched_cells_per_frame",
+                  "train_accuracy_pct", "heldout_accuracy_pct", "heldout_us_dice_pct", "heldout_ct_dice_pct", "seconds"])
 
     recent_losses = []
+    recent_segmentation_losses = []
     recent_matched = []
     start_time = time.time()
 
@@ -164,8 +197,12 @@ def main():
 
         # Run both networks on the whole batch at once
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            us_descriptors = model.us_net(us_frames)
-            ct_descriptors = model.ct_net(ct_crops)
+            if use_segmentation:
+                us_descriptors, us_kidney_logits = model.us_net.forward_with_segmentation(us_frames)
+                ct_descriptors, ct_kidney_logits = model.ct_net.forward_with_segmentation(ct_crops)
+            else:
+                us_descriptors = model.us_net(us_frames)
+                ct_descriptors = model.ct_net(ct_crops)
 
         ct_grid_shape = ct_descriptors.shape[2:]
 
@@ -183,6 +220,14 @@ def main():
 
         loss = torch.stack(losses).mean()
 
+        # Second target: which cells are kidney, in the US frame and in the CT crop
+        if use_segmentation:
+            kidney_loss = (segmentation_loss(us_kidney_logits.float(), batch["us_kidney"].to(device))
+                           + segmentation_loss(ct_kidney_logits.float(), batch["ct_kidney"].to(device)))
+            recent_segmentation_losses.append(kidney_loss.item())
+
+            loss = loss + arguments.segmentation_weight * kidney_loss
+
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
@@ -195,15 +240,24 @@ def main():
             elapsed = time.time() - start_time
 
             # Every 1000 steps, also measure accuracy on training and held-out kidneys
+            us_dice, ct_dice = "", ""
+
             if step % 1000 == 0:
                 train_accuracy = round(match_accuracy(model, training_monitor), 1)
                 heldout_accuracy = round(match_accuracy(model, test_monitor), 1)
                 accuracy_text = f" | accuracy train {train_accuracy:5.1f}% held-out {heldout_accuracy:5.1f}%"
+
+                if use_segmentation:
+                    dice = segmentation_dice(model, test_monitor)
+                    us_dice, ct_dice = round(dice["us"], 1), round(dice["ct"], 1)
+                    accuracy_text += f" | held-out kidney Dice US {us_dice:5.1f}% CT {ct_dice:5.1f}%"
             else:
                 train_accuracy, heldout_accuracy, accuracy_text = "", "", ""
 
-            log.writerow([step, round(np.mean(recent_losses), 4), round(np.mean(recent_matched), 1),
-                          train_accuracy, heldout_accuracy, round(elapsed)])
+            segmentation_value = round(np.mean(recent_segmentation_losses), 4) if recent_segmentation_losses else ""
+
+            log.writerow([step, round(np.mean(recent_losses), 4), segmentation_value, round(np.mean(recent_matched), 1),
+                          train_accuracy, heldout_accuracy, us_dice, ct_dice, round(elapsed)])
             log_file.flush()
 
             print(f"step {step:6d} | loss {np.mean(recent_losses):.4f} | "
@@ -211,6 +265,7 @@ def main():
                   flush=True)
 
             recent_losses.clear()
+            recent_segmentation_losses.clear()
             recent_matched.clear()
 
         if step % 2000 == 0 or step == arguments.steps:
