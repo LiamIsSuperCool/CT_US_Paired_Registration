@@ -2,6 +2,8 @@ import numpy as np
 import nibabel as nib
 import matplotlib.pyplot as plt
 
+from pathlib import Path
+
 def plot_landmark_slice(image, landmarks, axis=2, slice_index=None, tolerance_mm=2.0):
     """
     Display one 2D slice of a 3D NIfTI image with nearby landmarks.
@@ -428,3 +430,207 @@ def plot_registered_segmentations(ct_image, ct_mask, us_mask, ct_landmarks, tran
 
     return fig, axes
 
+def plot_extracted_us_slice(sample, landmarks, landmark_tolerance_mm=3.0, title="Extracted ultrasound slice"):
+    """
+    Display an extracted 2D ultrasound slice with its
+    kidney segmentation and nearby anatomical landmarks.
+    """
+
+    image = sample["image"]
+    mask = sample["mask"]
+
+    height, width = image.shape
+
+    # Convert physical landmark coordinates into the extracted slice's pixel coordinate system.
+    world_to_pixel = np.linalg.inv(sample["pixel_to_world"])
+
+    pixel_landmarks = nib.affines.apply_affine(world_to_pixel, landmarks)
+
+    # The third coordinate is perpendicular distance from the sampling plane, measured in millimetres.
+    nearby = np.abs(pixel_landmarks[:, 2] <= landmark_tolerance_mm)
+
+    # Check whether each landmark lies within the finite boundaries of the extracted image.
+    within_image = (
+        (pixel_landmarks[:, 0] >= 0) &
+        (pixel_landmarks[:, 0] <= width - 1) &
+        (pixel_landmarks[:, 1] >= 0) &
+        (pixel_landmarks[:, 1] <= height - 1)
+    )
+
+    visible = nearby & within_image
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+
+    for ax in axes:
+        ax.imshow(image, cmap="gray", origin="lower")
+
+        ax.set_aspect("equal")
+        ax.set_xlabel("Pixel Column")
+        ax.set_ylabel("Pixel Row")
+
+    axes[0].set_title("Extracted 2D ultrasound")
+
+    # Draw segmentation boundary
+    if mask.any() and not mask.all():
+        axes[1].contour(mask.astype(float), levels=[0.5], colors="lime", linewidths=1.5)
+
+    for i in np.flatnonzero(visible):
+        col = pixel_landmarks[i, 0]
+        row = pixel_landmarks[i, 1]
+
+        axes[1].scatter(col, row, color="red", edgecolors="white", s=65)
+        axes[1].text(col + 4, row + 4, str(i + 1), color="yellow", fontsize=11)
+
+    axes[1].set_title(f"Kidney mask + landmark | {visible.sum()} landmarks visible")
+
+    fig.suptitle(f"{title}\nKidney mask area: {sample['mask_fraction']:.1%} | Touches border: {sample['mask_touches_border']}")
+
+    plt.tight_layout()
+    plt.show()
+
+
+def plot_saved_us_slices(
+    dataset_dir,
+    records,
+    landmark_tolerance_mm=3.0
+):
+    """
+    Visualize saved ultrasound slices and their landmarks.
+
+    Parameters
+    ----------
+    dataset_dir : Path
+        Root directory containing the generated dataset.
+
+    records : list[dict]
+        Records loaded from manifest.csv.
+
+    landmark_tolerance_mm : float
+        Maximum perpendicular distance from the slice
+        for displaying a landmark.
+    """
+
+    dataset_dir = Path(dataset_dir)
+    records = list(records)
+
+    if not records:
+        raise ValueError("No samples provided for visualization.")
+
+    fig, axes = plt.subplots(
+        len(records),
+        2,
+        figsize=(12, 4 * len(records)),
+        squeeze=False,
+        constrained_layout=True
+    )
+
+    for row_index, record in enumerate(records):
+
+        sample_path = dataset_dir / record["sample_path"]
+
+        # Load the actual saved image and geometry.
+        with np.load(sample_path, allow_pickle=False) as saved:
+            image = saved["image"]
+            mask = saved["mask"].astype(bool)
+            pixel_to_world = saved["pixel_to_world"]
+            landmarks = saved["us_landmarks_world"]
+
+        height, width = image.shape
+
+        # Convert physical landmarks to slice coordinates.
+        world_to_pixel = np.linalg.inv(pixel_to_world)
+
+        pixel_landmarks = nib.affines.apply_affine(
+            world_to_pixel,
+            landmarks
+        )
+
+        # Determine which landmarks are near the plane.
+        near_plane = (
+            np.abs(pixel_landmarks[:, 2])
+            <= landmark_tolerance_mm
+        )
+
+        # Check finite 2D image boundaries.
+        within_image = (
+            (pixel_landmarks[:, 0] >= 0)
+            & (pixel_landmarks[:, 0] <= width - 1)
+            & (pixel_landmarks[:, 1] >= 0)
+            & (pixel_landmarks[:, 1] <= height - 1)
+        )
+
+        visible = np.flatnonzero(
+            near_plane & within_image
+        )
+
+        ax_image = axes[row_index, 0]
+        ax_overlay = axes[row_index, 1]
+
+        # Use the same intensity limits in both panels.
+        vmin, vmax = np.percentile(image, [1, 99])
+
+        for ax in (ax_image, ax_overlay):
+            ax.imshow(
+                image,
+                cmap="gray",
+                origin="lower",
+                vmin=vmin,
+                vmax=vmax
+            )
+
+            ax.set_aspect("equal")
+            ax.set_xlabel("Pixel column")
+            ax.set_ylabel("Pixel row")
+
+        # Draw the kidney segmentation boundary.
+        if mask.any() and not mask.all():
+            ax_overlay.contour(
+                mask.astype(float),
+                levels=[0.5],
+                colors="lime",
+                linewidths=1.5
+            )
+
+        # Draw the landmarks inside this image.
+        for landmark_index in visible:
+
+            col = pixel_landmarks[landmark_index, 0]
+            row = pixel_landmarks[landmark_index, 1]
+
+            ax_overlay.scatter(
+                col,
+                row,
+                color="red",
+                edgecolors="white",
+                s=55,
+                zorder=3
+            )
+
+            ax_overlay.text(
+                col + 4,
+                row + 4,
+                str(landmark_index + 1),
+                color="yellow",
+                fontsize=10
+            )
+
+        category = record["category"].replace("_", " ")
+
+        ax_image.set_title(
+            f"{record['kidney_id']} | {category}\n"
+            "Extracted ultrasound"
+        )
+
+        ax_overlay.set_title(
+            f"Kidney segmentation | "
+            f"{len(visible)} landmarks visible\n"
+            f"Border clearance: "
+            f"{float(record['border_clearance_mm']):.1f} mm"
+        )
+
+    fig.suptitle(
+        "Generated 2D ultrasound dataset",
+        fontsize=16
+    )
+
+    plt.show()
