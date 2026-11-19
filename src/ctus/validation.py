@@ -147,68 +147,87 @@ def validate_all_pairs(pairs, dataset_root, mask_radius_mm=10.0, geometry_thresh
             ct_mask_path = (dataset_root / "CT_DATA" / "CT_masks" / "GT_estimated_masksCT" / f"{patient_id}_maskCT.nii.gz")
             us_mask_path = (dataset_root / "US_DATA" / "US_masks" / "GT_estimated_masksUS" / f"{kidney_id}_maskUS.nii.gz")
 
-            # Load the landmarks, images and masks
-            ct_landmarks = load_landmarks(ct_landmark_path)
-            us_landmarks = load_landmarks(us_landmark_path)
-
             ct_image = load_nifti(pair["ct_path"])
             us_image = load_nifti(pair["us_path"])
 
             ct_mask = load_nifti(ct_mask_path)
             us_mask = load_nifti(us_mask_path)
 
-            issues = []
+            ct_landmarks = load_landmarks(ct_landmark_path)
+            us_landmarks = load_landmarks(us_landmark_path)
 
-            # Two landmarks at (almost) the same position suggests an annotation error
+            # Confirm image/mask compatibility
+            for modality, image, mask in (("CT", ct_image, ct_mask), ("US", us_image, us_mask)):
+                if (not np.allclose(image.affine, mask.affine, atol=1e-4, rtol=0)) or (image.shape != mask.shape):
+                    raise ValueError(f"{modality}: image/mask affine mismatch")
+
+            # Check landmark positions in both modalities
+            ct_checks = check_landmark_positions(ct_image, ct_mask, ct_landmarks, kidney_id, "CT", mask_radius_mm)
+
+            us_checks = check_landmark_positions(us_image, us_mask, us_landmarks, kidney_id, "US", mask_radius_mm)
+
+            checks = ct_checks + us_checks
+            landmark_results.extend(checks)
+
             ct_distances = pdist(ct_landmarks)
             us_distances = pdist(us_landmarks)
 
-            summary["ct_min_separation_mm"] = round(float(ct_distances.min()), 2)
-            summary["us_min_separation_mm"] = round(float(us_distances.min()), 2)
+            ct_min = float(ct_distances.min())
+            us_min = float(us_distances.min())
 
-            if ct_distances.min() < 1.0 or us_distances.min() < 1.0:
-                issues.append("landmarks_too_close")
+            # Relative differences between corresponding inter-landmark distances in CT and Ultrasound
+            relative_differences = (np.abs(us_distances - ct_distances) / np.maximum(ct_distances, 1e-6))
 
-            # The kidney has the same shape in both images, so the distances
-            # between landmarks should be similar in CT and US
-            geometry_difference = np.abs(ct_distances - us_distances) / np.maximum(ct_distances, 1e-6)
-            median_difference = float(np.median(geometry_difference))
+            geometry_differences = float(np.median(relative_differences))
 
-            summary["median_geometry_difference_pct"] = round(100 * median_difference, 1)
+            summary["ct_min_separation_mm"] = round (ct_min, 2)
+            summary["us_min_separation_mm"] = round (us_min, 2)
 
-            if median_difference > geometry_threshold:
-                issues.append("geometry_mismatch")
+            summary["median_geometry_difference_pct"] = round (100 * geometry_differences, 2)
 
-            # Check each landmark against its image volume and segmentation mask
-            for modality, image, mask, landmarks in (
-                ("CT", ct_image, ct_mask, ct_landmarks),
-                ("US", us_image, us_mask, us_landmarks),
-            ):
-                results = check_landmark_positions(image, mask, landmarks, kidney_id, modality, mask_radius_mm)
-                landmark_results.extend(results)
+            # Collection sus findings
+            issues = []
 
-                for result in results:
-                    if not result["inside_volume"]:
-                        summary["landmarks_outside_volume"] += 1
-                    elif not result["near_mask"]:
-                        summary["landmarks_far_from_mask"] += 1
+            outside = [
+                f'{r["modality"]}{r["landmark"]}'
+                for r in checks
+                if not r["inside_volume"]
+            ]
 
-            if summary["landmarks_outside_volume"] > 0:
-                issues.append("landmarks_outside_volume")
+            far_from_mask = [
+                f'{r["modality"]}{r["landmark"]}'
+                for r in checks
+                if r["inside_volume"] and not r["near_mask"]
+            ]
 
-            if summary["landmarks_far_from_mask"] > 0:
-                issues.append("landmarks_far_from_mask")
+            summary["landmarks_outside_volume"] = len(outside)
+            summary["landmarks_far_from_mask"] = len(far_from_mask)
+
+            if outside:
+                issues.append("Outside of image: " + ", ".join(outside))
+
+            if far_from_mask:
+                issues.append("Far from segmentation: " + ", ".join(far_from_mask))
+
+            if ct_min < 1.0:
+                issues.append("CT landmarks unusually close.")
+
+            if us_min < 1.0:
+                issues.append("US landmarks unusually close.")
+
+            if geometry_differences > geometry_threshold:
+                issues.append("CT/US landmark geometry differs")
 
             if issues:
-                summary["status"] = "FLAGGED"
-                summary["issues"] = ";".join(issues)
+                summary["status"] = "REVIEW"
+                summary["issues"] = "; ".join(issues)
 
-        except (FileNotFoundError, ValueError) as error:
-            # Record the problem and continue with the remaining pairs
+        except (FileNotFoundError, OSError, ValueError, np.linalg.LinAlgError) as error:
             summary["status"] = "ERROR"
-            summary["issues"] = str(error)
+            summary["issues"] = (f"{type(error).__name__}: {error}")
 
-        finally:
-            pair_results.append(summary)
+        pair_results.append(summary)
+        
+        print(f'{kidney_id}: {summary["status"]}')
 
     return pair_results, landmark_results
