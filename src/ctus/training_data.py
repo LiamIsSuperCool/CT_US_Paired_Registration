@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import nibabel as nib
 from matplotlib.path import Path as PolygonPath
+from scipy import ndimage
 from scipy.spatial import ConvexHull
 
 from .slices import (FRAME_DEPTH_PIXELS, FRAME_WIDTH_PIXELS, frame_world_coordinates,
@@ -70,6 +71,15 @@ class KidneyCase:
 
         self.us_fov = np.asarray(nib.load(preprocessed_root / "US" / f"{kidney_id}_fovUS.nii.gz").dataobj).astype(np.float32)
         self.us_mask = np.asarray(nib.load(preprocessed_root / "US" / f"{kidney_id}_maskUS.nii.gz").dataobj)
+
+        # Distance (mm) of every US voxel to the kidney surface, negative inside
+        # the kidney. The ground truth is fitted to the kidney, so it is most
+        # trustworthy close to it.
+        spacing = np.linalg.norm(self.us_affine[:3, :3], axis=0)
+        kidney = self.us_mask > 0
+        self.us_kidney_distance = np.where(kidney,
+                                           -ndimage.distance_transform_edt(kidney, sampling=spacing),
+                                           ndimage.distance_transform_edt(~kidney, sampling=spacing)).astype(np.float32)
 
         self.us_to_ct = np.loadtxt(preprocessed_root / "ground_truth" / f"{kidney_id}_us_to_ct.txt")
 
@@ -197,12 +207,18 @@ def augment_intensities(frame, ct_crop, rng):
 
 def make_training_example(case, rng, ct_crop_size=160, kidney_probability=0.8,
                           max_tilt_degrees=30, max_crop_shift_mm=50, polycrop_probability=0.5,
-                          noise_std=0.03, max_zoom=0.15, augment=True):
+                          noise_std=0.03, max_zoom=0.15, augment=True, correspondence_margin_mm=None):
     """
     Create one random training example from one kidney case.
 
     With augment=False the frame is cut at its true scale, without PolyCrop,
     noise or intensity changes (used to monitor accuracy during training).
+
+    correspondence_margin_mm: if given, only US cells within this distance of
+    the kidney are used for the matching loss; other cells inside the fan are
+    ignored (neither matched nor sent to the sink), because the kidney-based
+    ground truth may not hold for tissue far from the kidney. None = use all
+    cells, as in Markova et al.
 
     Returns a dictionary with
         us_frame      (1, 192, 256) float32 image
@@ -211,6 +227,9 @@ def make_training_example(case, rng, ct_crop_size=160, kidney_probability=0.8,
         matched       (N,)   True when the US cell has a true match inside the CT crop
         us_kidney     (1, 24, 32)       share of each US cell that is kidney
         ct_kidney     (1, S/8, S/8, S/8) share of each CT cell that is kidney
+        cell_world_us (N, 3) world position (US space, mm) of each US cell
+        cell_distance_mm (N,) distance of each US cell to the kidney (negative inside)
+        use_in_loss   (N,)   False for fan cells ignored by the matching loss
     where N = number of cells of the US descriptor grid (24 x 32 = 768).
     """
 
@@ -251,6 +270,13 @@ def make_training_example(case, rng, ct_crop_size=160, kidney_probability=0.8,
     cell_world = world[::CELL_SIZE, ::CELL_SIZE].reshape(-1, 3)
     cell_in_fan = fan[::CELL_SIZE, ::CELL_SIZE].reshape(-1)
 
+    cell_distance = sample_volume(case.us_kidney_distance, case.us_affine, cell_world, order=1)
+
+    if correspondence_margin_mm is None:
+        use_in_loss = np.ones(len(cell_world), dtype=bool)
+    else:
+        use_in_loss = ~cell_in_fan | (cell_distance <= correspondence_margin_mm)
+
     # Where each cell truly lies in the CT (world mm)
     cell_in_ct = apply_transform(case.us_to_ct, cell_world)
 
@@ -283,4 +309,7 @@ def make_training_example(case, rng, ct_crop_size=160, kidney_probability=0.8,
         "matched": cell_in_fan & inside_crop,
         "us_kidney": kidney_fraction_per_cell(frame_kidney)[None].astype(np.float32),
         "ct_kidney": kidney_fraction_per_cell(ct_kidney)[None].astype(np.float32),
+        "cell_world_us": cell_world.astype(np.float32),
+        "cell_distance_mm": cell_distance.astype(np.float32),
+        "use_in_loss": use_in_loss,
     }

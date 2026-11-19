@@ -47,6 +47,9 @@ def confident_matches(log_assignment, threshold=0.2):
             confidences[keep].cpu().numpy())
 
 
+MINIMUM_TRIANGLE_AREA_MM2 = 50.0   # half of one 10 mm x 10 mm descriptor cell
+
+
 def ransac_rigid(us_points, ct_points, inlier_distance_mm=10.0, iterations=2000, seed=0):
     """
     Robustly fit a rigid transform to point matches, ignoring wrong matches.
@@ -61,7 +64,7 @@ def ransac_rigid(us_points, ct_points, inlier_distance_mm=10.0, iterations=2000,
         4x4 US -> CT transform, or None when there are too few matches.
 
     inliers : np.ndarray
-        Boolean array, True for the matches that agree with the result.
+        Boolean array, True for the matches that agree with the final transform.
     """
 
     number_of_matches = len(us_points)
@@ -76,10 +79,10 @@ def ransac_rigid(us_points, ct_points, inlier_distance_mm=10.0, iterations=2000,
     for _ in range(iterations):
         sample = rng.choice(number_of_matches, size=3, replace=False)
 
-        # Skip samples whose 3 points are (almost) on a line
+        # Skip samples whose 3 points are (almost) on a line or very close together
         triangle_area = np.linalg.norm(np.cross(us_points[sample[1]] - us_points[sample[0]],
-                                                us_points[sample[2]] - us_points[sample[0]]))
-        if triangle_area < 1.0:
+                                                us_points[sample[2]] - us_points[sample[0]])) / 2
+        if triangle_area < MINIMUM_TRIANGLE_AREA_MM2:
             continue
 
         matrix = fit_rigid_transform(us_points[sample], ct_points[sample])
@@ -93,7 +96,9 @@ def ransac_rigid(us_points, ct_points, inlier_distance_mm=10.0, iterations=2000,
     if best_inliers.sum() < 3:
         return None, best_inliers
 
-    # Final fit on all agreeing matches
+    # Final fit on all agreeing matches, then count the matches that agree with that fit
     matrix = fit_rigid_transform(us_points[best_inliers], ct_points[best_inliers])
 
-    return matrix, best_inliers
+    distances = np.linalg.norm(apply_transform(matrix, us_points) - ct_points, axis=1)
+
+    return matrix, distances < inlier_distance_mm

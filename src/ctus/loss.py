@@ -10,7 +10,7 @@ def ct_cell_grid(grid_shape, device):
     return torch.stack(torch.meshgrid(*axes, indexing="ij"), dim=-1).reshape(-1, 3)
 
 
-def matching_loss(log_assignment, target_cells, matched, ct_grid_shape, beta=1.0):
+def matching_loss(log_assignment, target_cells, matched, ct_grid_shape, beta=1.0, use_in_loss=None):
     """
     Soft negative log-likelihood loss of Markova et al. (2022), Eq. 3 and 4.
 
@@ -41,9 +41,19 @@ def matching_loss(log_assignment, target_cells, matched, ct_grid_shape, beta=1.0
 
     beta : float
         How quickly the weight falls off with distance (per cell).
+
+    use_in_loss : torch.Tensor or None
+        Shape (N,). US cells marked False are left out of the loss
+        (used to train only on correspondences close to the kidney).
     """
 
     grid = ct_cell_grid(ct_grid_shape, log_assignment.device)
+
+    if use_in_loss is not None:
+        kept_rows = torch.cat([use_in_loss, torch.ones(1, dtype=torch.bool, device=use_in_loss.device)])
+        log_assignment = log_assignment[kept_rows]
+        target_cells = target_cells[use_in_loss]
+        matched = matched[use_in_loss]
 
     # Matched US cells: soft weights over all CT cells
     distances = torch.cdist(target_cells[matched], grid)

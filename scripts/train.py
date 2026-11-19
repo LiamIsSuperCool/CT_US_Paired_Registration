@@ -10,11 +10,17 @@ Run from the project root, for example:
 With kidney segmentation as a second training target (run 3):
     .venv/bin/python scripts/train.py --run-name run3_segmentation --test-fold 1 --segmentation-weight 1.0
 
+Also training only on correspondences within 20 mm of the kidney (run 4):
+    .venv/bin/python scripts/train.py --run-name run4_kidney_matches --test-fold 1 \
+        --segmentation-weight 1.0 --correspondence-margin-mm 20
+
 Outputs (in outputs/<run-name>/fold_<k>/):
     model.pt          the trained weights and the settings used
     training_log.csv  every 100 steps: the loss
                       every 1000 steps: match accuracy on training and held-out kidneys
                       (and, with segmentation, the kidney Dice on held-out kidneys)
+                      the held-out accuracy is also given for US cells within
+                      20 mm of the kidney only ("near kidney")
 
 Match accuracy = share of US cells whose best-matching CT cell lies within
 15 mm of the true position, using a CT crop around the kidney and frames
@@ -53,9 +59,10 @@ NETWORK_SIZES = {
 class RandomExamples(IterableDataset):
     """An endless stream of random training examples from the given kidneys."""
 
-    def __init__(self, cases, ct_crop_size):
+    def __init__(self, cases, ct_crop_size, correspondence_margin_mm):
         self.cases = cases
         self.ct_crop_size = ct_crop_size
+        self.correspondence_margin_mm = correspondence_margin_mm
 
     def __iter__(self):
         # Every data-loading worker gets its own random numbers
@@ -65,7 +72,8 @@ class RandomExamples(IterableDataset):
 
         while True:
             case = self.cases[rng.integers(len(self.cases))]
-            yield make_training_example(case, rng, self.ct_crop_size)
+            yield make_training_example(case, rng, self.ct_crop_size,
+                                        correspondence_margin_mm=self.correspondence_margin_mm)
 
 
 def kidneys_for_patients(patient_ids):
@@ -84,8 +92,11 @@ def fixed_examples(cases, count, ct_crop_size, seed):
     return [make_training_example(cases[i % len(cases)], rng, ct_crop_size, augment=False) for i in range(count)]
 
 
-def match_accuracy(model, examples, within_cells=1.5):
-    """Share of matched US cells whose best CT cell is within 1.5 cells (15 mm) of the truth."""
+def match_accuracy(model, examples, within_cells=1.5, near_kidney_mm=None):
+    """
+    Share of matched US cells whose best CT cell is within 1.5 cells (15 mm) of the truth.
+    With near_kidney_mm, only US cells within that distance of the kidney are counted.
+    """
 
     model.eval()
     correct, total = 0, 0
@@ -97,7 +108,11 @@ def match_accuracy(model, examples, within_cells=1.5):
 
             log_assignment = match_scores(us.flatten(1).T.float(), ct.flatten(1).T.float(), model.sink_score)
 
-            matched = torch.from_numpy(example["matched"]).cuda()
+            counted = example["matched"]
+            if near_kidney_mm is not None:
+                counted = counted & (example["cell_distance_mm"] <= near_kidney_mm)
+
+            matched = torch.from_numpy(counted).cuda()
             best = log_assignment[:-1, :-1][matched].argmax(dim=1)
 
             grid = ct_cell_grid(ct.shape[1:], "cuda")
@@ -147,6 +162,8 @@ def main():
     parser.add_argument("--beta", type=float, default=1.0, help="fall-off of the soft target weights, per cell")
     parser.add_argument("--segmentation-weight", type=float, default=0.0,
                         help="weight of the kidney segmentation loss (0 = no segmentation, as in the paper)")
+    parser.add_argument("--correspondence-margin-mm", type=float, default=None,
+                        help="train only on US cells within this distance of the kidney (default: all cells)")
     parser.add_argument("--workers", type=int, default=8)
     arguments = parser.parse_args()
 
@@ -168,7 +185,7 @@ def main():
     training_monitor = fixed_examples(training_cases, 48, arguments.ct_crop_size, seed=1)
     test_monitor = fixed_examples(test_cases, 48, arguments.ct_crop_size, seed=2)
 
-    loader = DataLoader(RandomExamples(training_cases, arguments.ct_crop_size),
+    loader = DataLoader(RandomExamples(training_cases, arguments.ct_crop_size, arguments.correspondence_margin_mm),
                         batch_size=arguments.batch_size,
                         num_workers=arguments.workers,
                         persistent_workers=True)
@@ -182,7 +199,8 @@ def main():
     log_file = open(output_folder / "training_log.csv", "w", newline="")
     log = csv.writer(log_file)
     log.writerow(["step", "loss", "segmentation_loss", "matched_cells_per_frame",
-                  "train_accuracy_pct", "heldout_accuracy_pct", "heldout_us_dice_pct", "heldout_ct_dice_pct", "seconds"])
+                  "train_accuracy_pct", "heldout_accuracy_pct", "heldout_near_kidney_accuracy_pct",
+                  "heldout_us_dice_pct", "heldout_ct_dice_pct", "seconds"])
 
     recent_losses = []
     recent_segmentation_losses = []
@@ -194,6 +212,7 @@ def main():
         ct_crops = batch["ct_crop"].to(device)
         target_cells = batch["target_cells"].to(device)
         matched = batch["matched"].to(device)
+        use_in_loss = batch["use_in_loss"].to(device)
 
         # Run both networks on the whole batch at once
         with torch.autocast("cuda", dtype=torch.bfloat16):
@@ -216,7 +235,7 @@ def main():
             log_assignment = match_scores(us_cells, ct_cells, model.sink_score)
 
             losses.append(matching_loss(log_assignment, target_cells[example], matched[example],
-                                        ct_grid_shape, arguments.beta))
+                                        ct_grid_shape, arguments.beta, use_in_loss[example]))
 
         loss = torch.stack(losses).mean()
 
@@ -234,18 +253,20 @@ def main():
         scheduler.step()
 
         recent_losses.append(loss.item())
-        recent_matched.append(matched.float().sum(dim=1).mean().item())
+        recent_matched.append((matched & use_in_loss).float().sum(dim=1).mean().item())
 
         if step % 100 == 0:
             elapsed = time.time() - start_time
 
             # Every 1000 steps, also measure accuracy on training and held-out kidneys
-            us_dice, ct_dice = "", ""
+            us_dice, ct_dice, near_kidney_accuracy = "", "", ""
 
             if step % 1000 == 0:
                 train_accuracy = round(match_accuracy(model, training_monitor), 1)
                 heldout_accuracy = round(match_accuracy(model, test_monitor), 1)
-                accuracy_text = f" | accuracy train {train_accuracy:5.1f}% held-out {heldout_accuracy:5.1f}%"
+                near_kidney_accuracy = round(match_accuracy(model, test_monitor, near_kidney_mm=20), 1)
+                accuracy_text = (f" | accuracy train {train_accuracy:5.1f}% held-out {heldout_accuracy:5.1f}%"
+                                 f" (near kidney {near_kidney_accuracy:5.1f}%)")
 
                 if use_segmentation:
                     dice = segmentation_dice(model, test_monitor)
@@ -257,11 +278,11 @@ def main():
             segmentation_value = round(np.mean(recent_segmentation_losses), 4) if recent_segmentation_losses else ""
 
             log.writerow([step, round(np.mean(recent_losses), 4), segmentation_value, round(np.mean(recent_matched), 1),
-                          train_accuracy, heldout_accuracy, us_dice, ct_dice, round(elapsed)])
+                          train_accuracy, heldout_accuracy, near_kidney_accuracy, us_dice, ct_dice, round(elapsed)])
             log_file.flush()
 
             print(f"step {step:6d} | loss {np.mean(recent_losses):.4f} | "
-                  f"matched cells per frame {np.mean(recent_matched):5.1f} | {elapsed / 60:5.1f} min{accuracy_text}",
+                  f"matched cells used per frame {np.mean(recent_matched):5.1f} | {elapsed / 60:5.1f} min{accuracy_text}",
                   flush=True)
 
             recent_losses.clear()
