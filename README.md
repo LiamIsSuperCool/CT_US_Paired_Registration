@@ -6,3 +6,6 @@ The following instructions allow you to setup and run the project:
 3. Set up the environment by running the following code in your project root: uv sync --locked
 4. Select a python interpreter (easiest to do from VSCode. The python version used is listed in the .python-version and pyproject.toml)
 
+
+Work summary (method, results so far and the Nov 16 lab stand-up):
+         https://claude.ai/artifact/N5gsx7eYwcsBshh4x7kEuR
