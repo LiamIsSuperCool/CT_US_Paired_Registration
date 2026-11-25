@@ -1,0 +1,160 @@
+"""
+Training pairs (build step 4e): one frozen frame + one 160^3 CT crop of the same patient.
+
+Per step (seeded by (seed, step), so a run can be replayed exactly):
+  - a training kidney uniformly, then one of its 11 frozen planes uniformly
+  - 75% positive: crop centred on the CT renal pelvis landmark, moved by up to +-20 mm per axis
+    (uniform), origin snapped down to a multiple of 8 voxels, kept inside the CT; must contain at
+    least one matched row, otherwise redrawn (up to 20 times)
+  - 25% distractor: a random crop of the same CT (origin multiple of 8) that contains none of the
+    eligible rows' targets; the other kidney may be inside (a hard negative). If none is found in
+    50 tries, a positive is used instead and counted
+No PolyCrop and no in-plane augmentation in the baseline (agreed: the first overfit tests the
+paired geometry alone).
+
+Crop origins are multiples of 8, so crop cell (i, j, k) is whole-CT cell (i, j, k) + origin / 8.
+
+Kept cells (.ai_duo/20261125_135249): the CT encoder has no normalisation and each descriptor sees
+68 voxels (30 beyond its own cell on each side), so a crop cell equals the whole-CT cell unless it
+is within 4 cells (32 voxels) of a crop face that lies INSIDE the CT. Only kept cells are
+candidates and targets. Crops are 224^3 (28 cells), so a crop with all faces inside the CT keeps
+the central 20^3 = 8,000 cells, as many as the earlier 160^3 crops. On an axis shorter than 224
+voxels the crop covers the whole axis and both faces are real CT faces (nothing removed).
+"""
+
+from functools import lru_cache
+
+import numpy as np
+
+from ctus.markova import ct_cache
+from ctus.markova import geometry as g
+from ctus.markova import loss as L
+from ctus.markova import networks as n
+
+FRAMES = g.PROJECT_ROOT / "Data" / "frames_v1"
+CROP = 224
+BAND_CELLS = 4
+POSITIVE_SHARE = 0.75
+JITTER_MM = 20.0
+CELL = 8
+
+
+def frame_to_us(pixel_to_world, size=128, pixel_mm=1.25):
+    """4x4 from frame coordinates (mm, origin at the frame centre) to US world."""
+    matrix = np.eye(4)
+    matrix[:3, 0] = pixel_to_world[:3, 0] / pixel_mm
+    matrix[:3, 1] = pixel_to_world[:3, 1] / pixel_mm
+    matrix[:3, 2] = pixel_to_world[:3, 2]
+    middle = (size - 1) / 2
+    matrix[:3, 3] = pixel_to_world[:3, :3] @ [middle, middle, 0] + pixel_to_world[:3, 3]
+    return matrix
+
+
+def us_cell_frame_coordinates(size=128, pixel_mm=1.25):
+    """Frame coordinates (mm) of the 256 US cell centres, C order (row-major over [row, column])."""
+    centres = np.arange(size // CELL) * CELL + (CELL - 1) / 2
+    rows, columns = np.meshgrid(centres, centres, indexing="ij")
+    middle = (size - 1) / 2
+    return np.column_stack([((columns - middle) * pixel_mm).ravel(), ((rows - middle) * pixel_mm).ravel(),
+                            np.zeros(rows.size)])
+
+
+@lru_cache(maxsize=64)
+def _kidney_data(kidney):
+    frames = np.load(FRAMES / f"{kidney}.npz")
+    kidney_path = FRAMES / f"{kidney}_kidney.npz"
+    kidney_pixels = np.load(kidney_path)["kidney"] if kidney_path.exists() else None
+    reference = g.reference_transform(kidney)
+    pelvis = g.ct_landmarks(kidney)[g.PELVIS]
+    return {key: frames[key] for key in frames.files}, kidney_pixels, reference, pelvis
+
+
+def highest_origin(shape):
+    """
+    Largest crop origin per axis: the smallest multiple of 8 whose crop reaches the far CT face (the
+    crop is then cut at the face, so that face is a real CT face and its cells are kept). Rounding
+    down instead (the first step-6 runs) left the last 4 cells of every far face out of all training
+    crops; those never-trained cells then won wrong matches on the whole CT.
+    """
+    return -(-np.maximum(np.asarray(shape) - CROP, 0) // CELL) * CELL
+
+
+def kept_cells(origin, shape):
+    """
+    Whole-CT cell index range [low, high) per axis of the cells a crop at `origin` may use.
+    A face at the CT boundary keeps its cells; a face inside the CT drops BAND_CELLS cells.
+    """
+    origin, shape = np.asarray(origin), np.asarray(shape)
+    end = np.minimum(origin + CROP, shape)
+    low = np.where(origin > 0, origin // CELL + BAND_CELLS, 0)
+    high = np.where(end < shape, end // CELL - BAND_CELLS, shape // CELL)
+    return low, high
+
+
+def crop_descriptors(descriptors, example):
+    """(D, *crop cells) descriptors of the crop -> (kept cells, D), C order, matching the targets."""
+    low = example["cell_low"] - example["origin"] // CELL
+    high = low + example["crop_cells"]
+    return descriptors[:, low[0]:high[0], low[1]:high[1], low[2]:high[2]].flatten(1).T
+
+
+class TrainingSampler:
+    def __init__(self, kidneys, seed):
+        self.kidneys = list(kidneys)
+        self.seed = seed
+        self.fallbacks = 0
+
+    def __call__(self, step):
+        rng = np.random.default_rng([self.seed, step])
+        kidney = self.kidneys[rng.integers(len(self.kidneys))]
+        plane = int(rng.integers(11))
+        kind = "positive" if rng.random() < POSITIVE_SHARE else "distractor"
+        return self.example(kidney, plane, kind, rng)
+
+    def example(self, kidney, plane, kind, rng, jitter_mm=JITTER_MM):
+        frames, kidney_pixels, reference, pelvis = _kidney_data(kidney)
+        image, valid = frames["images"][plane], frames["valid"][plane]
+        if kidney_pixels is None:
+            raise FileNotFoundError(f"run scripts/build_training_targets.py first ({kidney}_kidney.npz missing)")
+        in_fan, eligible = L.us_cell_rows(valid, kidney_pixels[plane])
+        to_ct = reference @ frame_to_us(frames["pixel_to_world"][plane])
+        volume, affine = ct_cache.load(kidney[:3])
+        shape = np.array(volume.shape)
+        mapped_world = g.apply(to_ct, us_cell_frame_coordinates()[eligible])
+        mapped_grid = g.apply(np.linalg.inv(affine), mapped_world)
+
+        highest = highest_origin(shape)
+
+        def snapped(origin):
+            return np.clip(np.floor(origin / CELL) * CELL, 0, highest).astype(int)
+
+        def targets(origin):
+            low, high = kept_cells(origin, shape)
+            return L.soft_targets(mapped_grid - low * CELL, high - low)
+
+        origin = None
+        if kind == "distractor":
+            for _ in range(50):
+                candidate = snapped(rng.uniform(0, highest + CELL))
+                if not targets(candidate)[1].any():
+                    origin = candidate
+                    break
+            if origin is None:
+                kind = "positive"
+                self.fallbacks += 1
+        if kind == "positive":
+            pelvis_grid = g.apply(np.linalg.inv(affine), [pelvis])[0]
+            for _ in range(20):
+                jitter = rng.uniform(-jitter_mm, jitter_mm, 3) / g.CT_SPACING_MM
+                origin = snapped(pelvis_grid + jitter - CROP / 2)
+                if targets(origin)[1].any() or not eligible.any():
+                    break
+        weights, matched = targets(origin)
+        low, high = kept_cells(origin, shape)
+        crop = volume[origin[0]:origin[0] + CROP, origin[1]:origin[1] + CROP, origin[2]:origin[2] + CROP]
+        return {"kidney": kidney, "plane": plane, "kind": kind, "origin": origin,
+                "us": n.normalise_us(image, valid), "ct": n.normalise_ct(crop),
+                "in_fan": in_fan, "eligible": eligible, "weights": weights.astype(np.float32),
+                "matched": matched, "mapped_voxels": mapped_grid - low * CELL, "crop_cells": high - low,
+                "cell_low": low,
+                "frame_to_ct": to_ct, "ct_affine": affine}

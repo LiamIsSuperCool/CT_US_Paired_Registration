@@ -1,0 +1,98 @@
+"""
+Checks for src/ctus/markova/sampler.py (build step 4e). Needs the frames, the CT cache and the
+kidney masks (scripts/build_frames.py, build_ct_cache.py, build_training_targets.py).
+
+  1. replay: the same (seed, step) gives the same kidney, plane, crop and targets
+  2. crops are 224^3 (or the whole axis when shorter), inside the CT, origins on multiples of 8;
+     kept cells drop 4 cells only at faces inside the CT
+  3. positives contain matched rows; distractors contain none
+  4. the positive / distractor mix over 200 steps is near 75 / 25
+  5. planted matches: perfect descriptors -> frozen match rule -> RANSAC recover the frame pose
+     within 10 deg / 10 mm (the whole chain the trained model will use)
+
+Run from the project root:
+    .venv/bin/python tests/test_sampler.py
+"""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from ctus.markova import geometry as g
+from ctus.markova import matching
+from ctus.markova import pose as p
+from ctus.markova import sampler as s
+
+KIDNEYS = ["701R", "418L", "263R", "915L", "735R"]   # 735: CT shorter than 224 in z
+
+
+def test_replay_is_identical():
+    first, second = s.TrainingSampler(KIDNEYS, seed=3), s.TrainingSampler(KIDNEYS, seed=3)
+    for step in (0, 7, 123):
+        a, b = first(step), second(step)
+        assert (a["kidney"], a["plane"], a["kind"]) == (b["kidney"], b["plane"], b["kind"])
+        assert np.array_equal(a["origin"], b["origin"]) and np.array_equal(a["weights"], b["weights"])
+        assert np.array_equal(a["ct"], b["ct"]) and np.array_equal(a["us"], b["us"])
+
+
+def test_crops_positives_distractors_and_mix():
+    sampler = s.TrainingSampler(KIDNEYS, seed=5)
+    kinds = []
+    for step in range(200):
+        example = sampler(step)
+        volume_shape = np.load(g.PROJECT_ROOT / "Data" / "ct_1.25mm" / f"{example['kidney'][:3]}.npy",
+                               mmap_mode="r").shape
+        origin = example["origin"]
+        shape = np.array(volume_shape)
+        assert example["ct"].shape == tuple(np.minimum(origin + 224, shape) - origin)
+        assert np.all(origin <= s.highest_origin(shape)) and np.all(np.minimum(s.highest_origin(shape) + 224, shape) == shape)
+        assert np.all(origin % 8 == 0) and np.all(origin >= 0) and np.all(origin + example["ct"].shape <= shape)
+        low, high = s.kept_cells(origin, shape)
+        assert np.array_equal(high - low, example["crop_cells"])
+        assert np.all(np.where(origin > 0, low == origin // 8 + 4, low == 0))
+        if example["kind"] == "positive" and example["eligible"].any():
+            assert example["matched"].any()
+        if example["kind"] == "distractor":
+            assert not example["matched"].any()
+        kinds.append(example["kind"])
+    share = kinds.count("positive") / len(kinds)
+    print(f"        positives {share:.0%}, distractor fallbacks {sampler.fallbacks}")
+    assert 0.65 <= share <= 0.85
+
+
+def test_planted_matches_recover_the_pose():
+    sampler = s.TrainingSampler(KIDNEYS, seed=0)
+    for kidney in KIDNEYS:
+        example = sampler.example(kidney, 5, "positive", np.random.default_rng(1), jitter_mm=0.0)
+        weights, matched = example["weights"], example["matched"]
+        rows = np.flatnonzero(example["eligible"])[matched]
+        nearest = weights[matched].argmax(axis=1)                  # the correct CT cell per row
+        cells = weights.shape[1]
+        # perfect descriptors: CT cell j = one-hot(j); US row i = 10 x one-hot(its correct cell)
+        ct = torch.eye(cells)
+        us = torch.zeros(256, cells)
+        us[torch.as_tensor(rows), torch.as_tensor(nearest)] = 10.0
+        best, accepted, _ = matching.match(us[rows], ct, torch.tensor(1.0))
+        assert accepted.all() and torch.equal(best, torch.as_tensor(nearest))
+        # CT cell centres in world coordinates, then RANSAC on frame coordinates
+        grid = np.stack(np.unravel_index(best.numpy(), example["crop_cells"]), axis=1)
+        centres = g.apply(example["ct_affine"], (grid + example["cell_low"]) * 8 + 3.5)
+        source = s.us_cell_frame_coordinates()[rows]
+        result = p.ransac_pose(source, centres, np.random.default_rng(0))
+        assert result["success"], result["reason"]
+        estimate = p.as_matrix(result["rotation"], result["translation"])
+        angle, distance = p.pose_error(estimate, example["frame_to_ct"], source.mean(axis=0))
+        print(f"        {kidney}: {len(rows)} planted matches -> {angle:.2f} deg, {distance:.2f} mm")
+        assert p.success(angle, distance)
+
+
+if __name__ == "__main__":
+    tests = [(name, test) for name, test in globals().items() if name.startswith("test_")]
+    for name, test in tests:
+        test()
+        print(f"passed  {name}", flush=True)
+    print(f"All {len(tests)} sampler checks passed.")
