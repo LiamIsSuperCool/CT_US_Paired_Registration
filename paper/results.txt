@@ -1,0 +1,34 @@
+Table: registration of the 59 held-out kidneys (run 3, 5-fold cross-validation)
+  Whole CT, 9 frames                         median rotation 144.9 deg, translation  73.2 mm | <15deg/<20mm 0/59 (0.0%, 95% CI 0.0-6.1%) | <10deg/<10mm 0 | <25deg/<25mm 4
+  Predicted kidney, 1 frame                  median rotation  84.9 deg, translation  21.0 mm | <15deg/<20mm 3/59 (5.1%, 95% CI 1.1-14.1%) | <10deg/<10mm 0 | <25deg/<25mm 5
+  Predicted kidney, 9 frames                 median rotation  99.6 deg, translation  21.7 mm | <15deg/<20mm 2/59 (3.4%, 95% CI 0.4-11.7%) | <10deg/<10mm 0 | <25deg/<25mm 6
+  True kidney (oracle), 1 frame              median rotation  64.6 deg, translation  17.0 mm | <15deg/<20mm 5/59 (8.5%, 95% CI 2.8-18.7%) | <10deg/<10mm 0 | <25deg/<25mm 9
+  True kidney (oracle), 9 frames             median rotation  62.1 deg, translation  18.5 mm | <15deg/<20mm 3/59 (5.1%, 95% CI 1.1-14.1%) | <10deg/<10mm 0 | <25deg/<25mm 3
+  Fixed slices, predicted kidney, 1 slice    median rotation  90.3 deg, translation  22.4 mm | <15deg/<20mm 13/1180 (1.1%, 95% CI 0.6-1.9%) | <10deg/<10mm 0 | <25deg/<25mm 68
+  Fixed slices, predicted kidney, 20 slices  median rotation  85.1 deg, translation  19.6 mm | <15deg/<20mm 2/59 (3.4%, 95% CI 0.4-11.7%) | <10deg/<10mm 0 | <25deg/<25mm 4
+
+Before and after the evaluation fixes (sweep centred on the kidney, RANSAC fixes); <15deg/<20mm successes
+  Whole CT, 9 frames                         before 0/59, after 0/59
+  Predicted kidney, 1 frame                  before 3/59, after 3/59
+  Predicted kidney, 9 frames                 before 2/59, after 2/59
+  True kidney (oracle), 1 frame              before 5/59, after 5/59
+  True kidney (oracle), 9 frames             before 2/59, after 3/59
+
+Fixed-rotation baseline (average same-side training rotation, no image)
+  median 69.1 deg, <15 deg 2/59, <45 deg 24/59
+  Whole CT, 9 frames                         rotation better than the baseline on 19/59 kidneys
+  Predicted kidney, 1 frame                  rotation better than the baseline on 23/59 kidneys
+  Predicted kidney, 9 frames                 rotation better than the baseline on 25/59 kidneys
+  True kidney (oracle), 1 frame              rotation better than the baseline on 28/59 kidneys
+  True kidney (oracle), 9 frames             rotation better than the baseline on 35/59 kidneys
+
+Fixed slices by view (predicted kidney region, 1 slice)
+  spin < 15 deg (like training)    median rotation  84.3 deg | <15deg/<20mm 6/383 (1.6%, 95% CI 0.6-3.4%)
+  spin >= 15 deg (new views)       median rotation  91.9 deg | <15deg/<20mm 7/797 (0.9%, 95% CI 0.4-1.8%)
+
+Match accuracy at the end of training (best CT cell within 15 mm), per fold
+  fold 1: training kidneys 55.3%, held-out 7.7%, held-out kidney Dice US 68.2%, CT 79.5%
+  fold 2: training kidneys 59.0%, held-out 3.2%, held-out kidney Dice US 71.6%, CT 91.6%
+  fold 3: training kidneys 52.7%, held-out 6.1%, held-out kidney Dice US 68.9%, CT 87.7%
+  fold 4: training kidneys 54.6%, held-out 4.4%, held-out kidney Dice US 70.1%, CT 93.2%
+  fold 5: training kidneys 61.3%, held-out 8.1%, held-out kidney Dice US 71.7%, CT 84.1%

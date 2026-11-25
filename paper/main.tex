@@ -1,0 +1,90 @@
+\documentclass{midl} % Include author names
+
+% Compile with the official MIDL template (midl.cls):
+% https://github.com/MIDL-Conference/MIDLLatexTemplate
+% The table, figure and fold-level numbers come from scripts/paper_results.py (paper/results.txt).
+% Reference-pose TRE/Dice: outputs/ground_truth_summary.csv. Distance analysis: scripts/diagnose_matching.py.
+% Run 4 ablation: outputs/run4_kidney_matches/fold_1/training_output.txt.
+
+\jmlrproceedings{MIDL}{Medical Imaging with Deep Learning}
+\jmlrpages{}
+\jmlryear{2027}
+
+\jmlrworkshop{Short Paper -- MIDL 2027 submission}
+\jmlrvolume{-- Under Review}
+\editors{Under Review for MIDL 2027}
+
+\title[Learned descriptors on kidney CT--US]
+  {Adapting Learned Local Descriptors for Global 2D/3D Registration to Kidney CT--Ultrasound: A Negative Result on TRUSTED}
+
+% TODO: affiliations, e-mail addresses and supervisor(s)
+\midlauthor{\Name{Mina Masoumi\nametag{$^{1}$}} \Email{minamasoumi31@gmail.com}\\
+\Name{Patrick Liam O'Connor\nametag{$^{1}$}} \Email{TODO}\\
+\addr $^{1}$ TODO: affiliation}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Learned local descriptors have been reported to give initialization-free 2D/3D registration of liver ultrasound (US) frames to MR. We adapt this approach to kidney CT--US on the public TRUSTED dataset (59 kidneys, 39 patients, 5-fold patient-level cross-validation), with 2D frames cut from 3D US. On held-out patients it rarely recovers the reference pose. The top-1 CT match of a US cell, on crops near the true position, lies within 15\,mm of the truth for 53--61\% of cells on training patients but only 3--8\% on held-out patients. Searching the whole CT, no kidney is registered within 15\textdegree{} and 20\,mm; with the search restricted to the automatically segmented kidney, at most 3 of 59 are (5\%, 95\% CI 1--14\%). In the automatic settings, the estimated rotations are worse than predicting the average training rotation without looking at the images. Kidney segmentation, learned as an auxiliary task, does generalize to held-out patients (80--93\% Dice in CT, on 10\,mm cells). Code and a seeded generator for 1180 fixed test slices are available.
+\end{abstract}
+
+\begin{keywords}
+Multi-modal registration, ultrasound, CT, kidney, local descriptors, negative result.
+\end{keywords}
+
+\section{Introduction}
+
+Registering an intra-operative US frame to a pre-operative CT or MR without a starting pose would remove manual initialization. \citet{markova2022} proposed learning dense local descriptors for both modalities with two U-Nets, matching them with a dot product, a learned ``no match'' sink and a dual softmax, and estimating the rigid pose with RANSAC. On liver MR--US they report, before any local refinement, median errors of 12.4\textdegree{} and 13.8\,mm from a tracked sweep, with 80.6\% of cases within 25\textdegree{} and 25\,mm (their smaller network). We adapt it to kidney CT--US on the public TRUSTED dataset \citep{ndzimbong2025}. In our adaptation, correspondence retrieval drops sharply on held-out patients, and pose recovery remains poor even when the CT search is centred on the true kidney.
+
+\section{Methods}
+
+\textbf{Data and reference poses.} TRUSTED provides paired CT and 3D US of 59 kidneys from 39 patients, with seven landmarks and kidney masks in both. We resampled all volumes to 1.25\,mm and removed the scanner overlays from the US. We fitted one CT--US transform per kidney: a rigid fit to landmarks 2--7, refined by surface ICP between the two kidney masks with the landmarks kept in the fit. The held-out renal-pelvis landmark (LM1) has a mean target registration error (TRE) of 2.82\,mm, and the mean kidney Dice is 84.1\%.
+
+\textbf{Adaptation.} We cut 2D frames (192\,$\times$\,256 pixels of 1.25\,mm) from each 3D US volume, tilted by up to $\pm$30\textdegree{} about the lateral axis; parallel frames from one volume act as a tracked sweep. We follow \citet{markova2022}: residual 2D and 3D U-Nets give 32-dimensional descriptors on a stride-8 grid (10\,mm cells), trained with their soft negative log-likelihood loss and PolyCrop, plus noise, zoom and intensity augmentation. Training CT inputs are 240\,mm crops around the frame's true position. A kidney segmentation head on each network is trained as an auxiliary task. At test time, mutual nearest neighbours go to RANSAC (2000 iterations, 10\,mm inlier distance). Unlike \citet{markova2022}, we supervise the sink only for US cells without a true match (their loss weights every sink entry), and we keep all mutual nearest neighbours instead of applying a confidence threshold (value not reported), as whole-CT match probabilities are too small for a fixed threshold. We evaluate searching the whole CT; a 240\,mm cube around the kidney segmented by the CT network (automatic, given the side); and a cube around the true kidney (an oracle comparison). Only US cells segmented as kidney are matched in the cube settings. In every setting, including the whole-CT search, the US frames are placed using the manual US kidney mask: one frame through the kidney centre, and nine parallel frames 10\,mm apart centred on it.
+
+\textbf{Baselines and test slices.} As a baseline that uses no image, we predict for each held-out kidney the average US$\to$CT rotation of the training kidneys on the same side. To test new viewing directions, we also generated 20 fixed slices per kidney (1180 in total, seeded and reproducible) that pass through the kidney (placed with the manual mask) and contain the US beam, rocked by up to $\pm$30\textdegree{} and spun about the beam by up to $\pm$45\textdegree{}, a motion not seen in training.
+
+\section{Results}
+
+\begin{table}[htbp]
+\floatconts
+  {tab:results}
+  {\caption{Registration of the 59 held-out kidneys. Medians over kidneys; success is rotation $<$15\textdegree{} and translation $<$20\,mm at the kidney centre (exact 95\% CI, treating kidneys as independent, although the 59 kidneys come from 39 patients; failed poses count as failures). No setting registers any kidney within 10\textdegree{} and 10\,mm. Last column: kidneys with a smaller rotation error than the fixed-rotation baseline (median 69\textdegree).}}
+  {\small
+  \begin{tabular}{llrrrr}
+  \bfseries CT search & \bfseries US input & \bfseries Rot. (\textdegree) & \bfseries Transl. (mm) & \bfseries Success & \bfseries Beats baseline \\
+  Whole CT & 9 frames & 145 & 73 & 0/59 (0--6\%) & 19/59 \\
+  Predicted kidney & 1 frame & 85 & 21 & 3/59 (1--14\%) & 23/59 \\
+  Predicted kidney & 9 frames & 100 & 22 & 2/59 (0--12\%) & 25/59 \\
+  Predicted kidney & 20 fixed slices & 85 & 20 & 2/59 (0--12\%) & -- \\
+  True kidney (oracle) & 1 frame & 65 & 17 & 5/59 (3--19\%) & 28/59 \\
+  True kidney (oracle) & 9 frames & 62 & 19 & 3/59 (1--14\%) & 35/59 \\
+  \end{tabular}}
+\end{table}
+
+\textbf{Registration fails on held-out patients} (\tableref{tab:results}). Searching the whole CT, no kidney meets the success criterion. A 240\,mm region around the kidney brings the translation error to about 20\,mm, but the region itself bounds the translation, so this says little about image matching. Median rotation errors are 85--100\textdegree{} with the predicted region and 62--65\textdegree{} with the oracle region, which registers at most 5 of 59 kidneys. Within 25\textdegree{} and 25\,mm, the 9-frame settings register 3--6 of 59 kidneys (5--10\%), against 80.6\% at the same stage for \citet{markova2022} on liver MR--US. Single fixed slices succeed in 6 of 383 slices with an absolute spin below 15\textdegree{} and 7 of 797 with a larger spin; slices of one kidney are not independent.
+
+\begin{figure}[htbp]
+\floatconts
+  {fig:rotation}
+  {\caption{Share of held-out kidneys with a rotation error below each angle. In the automatic settings, the method's rotations are worse than a fixed rotation that ignores the images.}}
+  {\includegraphics[width=0.62\linewidth]{figures/rotation_error_cdf.pdf}}
+\end{figure}
+
+\textbf{The rotations are worse than a fixed rotation} (\figureref{fig:rotation}). In the automatic settings, median rotation errors (85--145\textdegree) exceed the baseline's 69\textdegree, and only 19--25 of 59 kidneys improve on it; with the oracle region, 28--35 do.
+
+\textbf{The descriptors do not generalize.} Retrieval, the top-1 dual-softmax CT match of a US cell on a CT crop near the true position (before mutual filtering and RANSAC), is within 15\,mm of the truth for 52.7--61.3\% of cells on training patients but only 3.2--8.1\% on held-out patients, at the end of training. In fold 1, held-out retrieval was 20.3\% for cells inside the kidney and 3.2\% for cells more than 50\,mm from it (training patients: 66.8\% and 38.9\%). Training only on cells within 20\,mm of the kidney, where the reference pose should be most reliable, did not help in a single-fold test (5.9\% versus 7.7\%), but the excluded cells still entered the dual-softmax normalization. In contrast, the auxiliary kidney segmentation generalizes: held-out Dice, measured on the 10\,mm cells, is 79.5--93.2\% in CT and 68.2--71.7\% in US.
+
+\textbf{Evaluation checks.} A review of the evaluation code led us to centre the sweep on the kidney, recount RANSAC inliers after the final fit and reject degenerate samples. Success counts were unchanged in every setting except one more kidney with the oracle region and 9 frames (2 to 3 of 59).
+
+\section{Discussion}
+
+On TRUSTED, our adaptation of the descriptor approach of \citet{markova2022} fits the training patients but not held-out ones, while a simpler per-cell target, kidney segmentation, generalizes. Relative to theirs, our study changes modality (CT), organ (kidney), frames (cut from swept 3D US) and reference correspondences (rigid, kidney-based instead of deformable) at once, so it cannot attribute the failure to one of them. Our cohort is also small (46--49 training kidneys per fold). The code, test-slice generator and fixed-rotation baseline should make future attempts on this public dataset easier to compare. % TODO: add the repository link
+
+\midlacknowledgments{TODO: funding and acknowledgements. Also check the MIDL policy on disclosing AI assistance.}
+
+\bibliography{references}
+
+\end{document}
