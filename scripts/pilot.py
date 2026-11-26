@@ -121,6 +121,10 @@ def main():
             print(f"  step {step} loss median (last 1000) {recent:.3f} alpha {model.alpha.item():.3f} "
                   f"{time.time() - start:.0f} s", flush=True)
         if step in EVALUATE_AT:
+            # The largest whole CT (398) needs 9.3 GB of the 12 GB card: release training memory first
+            del example, loss
+            optimiser.zero_grad(set_to_none=True)
+            torch.cuda.empty_cache()
             o.write_csv(output / "log.csv", log)
             torch.save({"model": model.state_dict(), "step": step, "training_kidneys": training},
                        output / f"model_{step // 1000}k.pt")
