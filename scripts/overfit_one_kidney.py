@@ -62,17 +62,19 @@ SEED = 0
 
 
 class Kidney:
-    """Everything evaluation needs for 701R: whole-CT cell centres, frames, GT points, oracle cells."""
+    """Everything evaluation needs for one kidney (701R by default): whole-CT cell centres, frames,
+    GT points, oracle cells. Also used by scripts/pilot.py for held-out kidneys."""
 
-    def __init__(self):
-        self.volume, self.affine = ct_cache.load(KIDNEY[:3])
+    def __init__(self, name=KIDNEY):
+        self.name = name
+        self.volume, self.affine = ct_cache.load(name[:3])
         self.shape = np.array(self.volume.shape)
         self.cells = self.shape // s.CELL
         grid = np.stack(np.unravel_index(np.arange(np.prod(self.cells)), self.cells), axis=1)
         self.centres = g.apply(self.affine, grid * s.CELL + (s.CELL - 1) / 2)
         self.frame_xyz = s.us_cell_frame_coordinates()
-        sampler = s.TrainingSampler([KIDNEY], seed=SEED)
-        self.frames = [sampler.example(KIDNEY, plane, "positive", np.random.default_rng(plane), jitter_mm=0.0)
+        sampler = s.TrainingSampler([name], seed=SEED)
+        self.frames = [sampler.example(name, plane, "positive", np.random.default_rng(plane), jitter_mm=0.0)
                        for plane in range(11)]
         for frame in self.frames:
             frame["truth"] = g.apply(frame["frame_to_ct"], self.frame_xyz)           # (256, 3) world
@@ -111,8 +113,8 @@ def oracle(kidney):
         result = ransac(kidney.frame_xyz[eligible], kidney.centres[ids], ids, plane)
         angle, distance, ok = pose_check(result, frame["frame_to_ct"])
         error = frame["oracle_error"][eligible]
-        rows.append({"plane": plane, "eligible": int(eligible.sum()), "oracle_median_mm": np.median(error),
-                     "oracle_p90_mm": np.percentile(error, 90), "rotation_deg": angle, "displacement_mm": distance,
+        rows.append({"plane": plane, "eligible": int(eligible.sum()), "oracle_median_mm": percentile(error, 50),
+                     "oracle_p90_mm": percentile(error, 90), "rotation_deg": angle, "displacement_mm": distance,
                      "pass": ok})
     return rows
 

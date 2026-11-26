@@ -1,0 +1,144 @@
+"""
+Build step 7: inner-patient pilot. Does the step-6 recipe work on kidneys the model has never seen?
+
+Split (fixed before training): the training patients of outer fold 1 (folds 2-5, 32 patients),
+minus 4 held-out patients drawn with seed 0 (701 excluded: it was the step-6 development kidney).
+Fold 1 itself stays untouched. Train on the other 28 patients with the frozen step-6 settings:
+FP32, AdamW 3e-4, weight decay 0.01, one frame + one 224^3 crop per step, far-row sink 0.5,
+30,000 steps, seed 0. Nothing is tuned on the held-out patients; this run checks the pipeline.
+
+Evaluation at 5k, 10k, 20k and 30k steps, whole CT, frozen match rule and RANSAC (as in step 6),
+on all 11 frames of every held-out kidney, and of 2 training kidneys as a reference:
+    pose success at 10 deg / 10 mm and 15 deg / 20 mm (displacement at the frame centre)
+    kidney rows accepted, match error of accepted kidney rows, far rows (> 10 mm) accepted
+    frames with no kidney (sweep ends): accepted rows there are all false accepts
+No pass bar: this is a pilot. The perfect-match oracle on the same frames is the upper limit.
+
+Run from the project root (about 3.5 h):
+    .venv/bin/python scripts/pilot.py --run-name pilot_fold1
+Output: outputs/runs/<run-name>/{split.txt, oracle.csv, log.csv, eval.csv, summary.txt, model_<step>.pt}
+"""
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import overfit_one_kidney as o
+from ctus.markova import geometry as g
+from ctus.markova import networks as n
+from ctus.markova import sampler as s
+from train import training_step
+
+OUTER_TEST_FOLD = 1
+HELD_OUT_PATIENTS = 4
+STEPS = 30000
+EVALUATE_AT = (5000, 10000, 20000, 30000)
+SEED = 0
+
+
+def split():
+    folds = g.read_folds()
+    kidneys = [k for fold, ks in folds.items() if fold != OUTER_TEST_FOLD for k in ks]
+    patients = sorted({k[:3] for k in kidneys} - {o.KIDNEY[:3]})
+    held = sorted(str(p) for p in np.random.default_rng(SEED).choice(patients, HELD_OUT_PATIENTS, replace=False))
+    held_out = [k for k in kidneys if k[:3] in held]
+    training = [k for k in kidneys if k[:3] not in held]
+    reference = sorted(str(k) for k in np.random.default_rng(SEED + 1).choice(training, 2, replace=False))
+    return training, held_out, reference
+
+
+def summarise(rows, label):
+    """One line per group of frames: pose success and match quality, frames with a kidney vs without."""
+    kidney = [r for r in rows if r["eligible"] > 0]
+    empty = [r for r in rows if r["eligible"] == 0]
+    pose10 = sum(r["rotation_deg"] <= 10 and r["displacement_mm"] <= 10 for r in kidney)
+    pose15 = sum(r["rotation_deg"] <= 15 and r["displacement_mm"] <= 20 for r in kidney)
+    accepted = sum(r["accepted_eligible"] for r in kidney) / max(sum(r["eligible"] for r in kidney), 1)
+    far = sum(r["accepted_ineligible_in_fan"] for r in kidney) / max(sum(r["far_rows"] for r in kidney), 1)
+    error = np.nanmedian([r["accepted_median_mm"] for r in kidney]) if kidney else np.nan
+    line = (f"  {label:22} kidney frames {len(kidney):3}: pose 10/10 {pose10:3} ({pose10 / max(len(kidney), 1):4.0%}), "
+            f"15/20 {pose15:3} ({pose15 / max(len(kidney), 1):4.0%}) | kidney rows accepted {accepted:4.0%} | "
+            f"accepted error median {error:5.1f} mm | far rows accepted {far:5.1%}")
+    if empty:
+        false = [r["accepted_ineligible_in_fan"] for r in empty]
+        line += f" | empty frames {len(empty)}: accepted rows median {np.median(false):.0f}, max {max(false)}"
+    return line
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--run-name", default="pilot_fold1")
+    output = g.PROJECT_ROOT / "outputs" / "runs" / parser.parse_args().run_name
+    output.mkdir(parents=True, exist_ok=True)
+    lines = []
+
+    def say(text=""):
+        lines.append(text)
+        print(text, flush=True)
+        (output / "summary.txt").write_text("\n".join(lines) + "\n")
+
+    training, held_out, reference = split()
+    (output / "split.txt").write_text(f"training ({len(training)}): {' '.join(training)}\n"
+                                      f"held out ({len(held_out)}): {' '.join(held_out)}\n"
+                                      f"training reference ({len(reference)}): {' '.join(reference)}\n")
+    say(f"Step 7, inner-patient pilot (outer test fold {OUTER_TEST_FOLD} untouched)")
+    say(f"  training: {len(training)} kidneys, {len({k[:3] for k in training})} patients")
+    say(f"  held out: {' '.join(held_out)}  |  training reference: {' '.join(reference)}")
+
+    # Oracle on the evaluation kidneys: the best pose possible with perfect 10 mm cell matches
+    oracle_rows = []
+    for name in held_out + reference:
+        for r in o.oracle(o.Kidney(name)):
+            oracle_rows.append({"kidney": name, "held_out": name in held_out, **r})
+    o.write_csv(output / "oracle.csv", oracle_rows)
+    usable = [r for r in oracle_rows if r["held_out"] and r["eligible"] >= 3]
+    say(f"  oracle, held-out kidney frames: {sum(r['pass'] for r in usable)}/{len(usable)} within 10 deg / 10 mm")
+    say("")
+
+    n.deterministic()
+    torch.manual_seed(SEED)
+    model = n.DescriptorModel().cuda()
+    optimiser = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=0.01)
+    sampler = s.TrainingSampler(training, SEED)
+    log, evaluations, skipped, start = [], [], 0, time.time()
+    for step in range(1, STEPS + 1):
+        example = sampler(step)
+        loss = training_step(model, optimiser, example)
+        if loss is None:
+            skipped += 1
+        else:
+            log.append(o.log_row(step, loss.item(), model, example))
+            optimiser.step()
+        if step % 1000 == 0:
+            recent = np.median([r["loss"] for r in log[-1000:]])
+            print(f"  step {step} loss median (last 1000) {recent:.3f} alpha {model.alpha.item():.3f} "
+                  f"{time.time() - start:.0f} s", flush=True)
+        if step in EVALUATE_AT:
+            o.write_csv(output / "log.csv", log)
+            torch.save({"model": model.state_dict(), "step": step, "training_kidneys": training},
+                       output / f"model_{step // 1000}k.pt")
+            rows = {"held out": [], "training reference": []}
+            for name in held_out + reference:
+                for r in o.evaluate(model, o.Kidney(name), step):
+                    group = "held out" if name in held_out else "training reference"
+                    rows[group].append(r)
+                    evaluations.append({"kidney": name, "group": group, **r})
+            o.write_csv(output / "eval.csv", evaluations)
+            say(f"step {step} ({time.time() - start:.0f} s, {skipped} steps skipped so far)")
+            for group, group_rows in rows.items():
+                say(summarise(group_rows, group))
+            for name in held_out:
+                say(summarise([e for e in evaluations if e["step"] == step and e["kidney"] == name], f"  {name}"))
+    say("")
+    say(f"Done. Skipped steps (no supervised rows): {skipped}; distractor fallbacks {sampler.fallbacks}")
+
+
+if __name__ == "__main__":
+    main()
