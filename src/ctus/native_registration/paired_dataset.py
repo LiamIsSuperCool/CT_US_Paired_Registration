@@ -395,7 +395,7 @@ class PairedRegistrationDataset(Dataset):
         frame_to_us_world[:3, :3] = frame_rotation
         frame_to_us_world[:3, 3] = nib.affines.apply_affine(pixel_to_us_world, centre_pixel,)
         reference_frame_to_ct_world = (reference["reference_us_to_ct"] @ frame_to_us_world)
-
+        
         return {
             "inputs": {
                 "us": us_tensor,
@@ -404,6 +404,7 @@ class PairedRegistrationDataset(Dataset):
             "targets": {
                 "us_cell_centres_uv": torch.tensor(us_cell_uv.copy(), dtype=torch.float32),
                 "ct_patch_voxels_ijk": torch.tensor(ct_patch_points.copy(), dtype=torch.float32),
+                "valid_us_cells": torch.from_numpy(valid_us.copy()),
                 "valid_correspondences": torch.from_numpy(valid_correspondences.copy()),
                 "reference_pixel_to_patch_voxel": torch.from_numpy(pixel_to_patch_voxel.copy()),
                 "reference_frame_to_ct_world": torch.from_numpy(reference_frame_to_ct_world.copy()),
