@@ -132,6 +132,14 @@ def test_multi_frame_matches_recover_central_pose():
     assert angle < 1e-6 and distance < 1e-6
 
 
+def test_paper_metrics():
+    """Failures count as > 50 / > 50 and never as < 25 / < 25; statistics over found poses only."""
+    m = p.paper_metrics([10, 30, 60, np.nan], [5, 10, 5, np.nan])
+    assert m["cases"] == 4 and m["poses_found"] == 3
+    assert m["under_25"] == 0.25 and m["over_50"] == 0.5
+    assert m["rotation"].startswith("33.3 +- ") and m["rotation"].endswith("(30.0)")
+
+
 def test_pose_error_known_values():
     angle = np.radians(12)
     rotation = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1]])

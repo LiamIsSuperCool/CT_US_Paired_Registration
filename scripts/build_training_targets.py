@@ -3,9 +3,9 @@ Build step 4d (data part): kidney pixels of every frozen frame (from the GT US m
 supervision only, never a network input), plus two audits.
 
   1. Frames with no eligible (kidney + 10 mm) US cells: if more than 1% of the 649, investigate.
-  2. Target spread on real positive pairs (the frame's kidney mapped into a kidney-centred 160^3
-     CT crop): weight on the nearest CT cell, number of cells with weight, and entropy, for the
-     agreed 15 mm cut-off and for no cut-off.
+  2. Target spread on real positive pairs (every in-fan cell mapped into a kidney-centred CT crop,
+     loss.py Eq. 4 weights normalised per row for the audit): weight on the nearest CT cell,
+     number of cells with weight > 1% of the row, and entropy.
 
 Run from the project root (after scripts/build_frames.py):
     .venv/bin/python scripts/build_training_targets.py
@@ -50,7 +50,7 @@ def spread(weights):
 
 def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    empty, statistics = [], {"15 mm cut-off": [], "no cut-off": []}
+    empty, statistics = [], {"Eq. 4, beta 1/cell": []}
     for number, kidney in enumerate(g.all_kidneys(), 1):
         frames = np.load(s.FRAMES / f"{kidney}.npz")
         path = s.FRAMES / f"{kidney}_kidney.npz"
@@ -59,19 +59,18 @@ def main():
         sampler = s.TrainingSampler([kidney], seed=0)
         for plane in range(11):
             positive = sampler.example(kidney, plane, kind="positive", rng=np.random.default_rng([number, plane]),
-                                       jitter_mm=0.0)
+                                       jitter_mm=0.0, augment=False)
             if not positive["eligible"].any():
                 empty.append(f"{kidney} plane {plane}")
-                continue
-            for label, radius in (("15 mm cut-off", L.TARGET_RADIUS_MM), ("no cut-off", np.inf)):
-                weights, _ = L.soft_targets(positive["mapped_voxels"], positive["crop_cells"], radius_mm=radius)
-                statistics[label].append(spread(weights))
+            weights = positive["weights"][positive["matched"]]
+            weights = weights / np.maximum(weights.sum(axis=1, keepdims=True), 1e-12)
+            statistics["Eq. 4, beta 1/cell"].append(spread(np.where(weights > 0.01, weights, 0)))
         print(f"{number:2}/59 {kidney}", flush=True)
 
     lines = [f"Frames with no eligible US cells: {len(empty)}/649 ({len(empty) / 649:.1%})"
              + (f": {', '.join(empty)}" if empty else ""),
              "  -> " + ("investigate (more than 1%)" if len(empty) > 6 else "OK (at most 1%)"), "",
-             "Target spread over real positive pairs (eligible rows whose target is inside the crop):"]
+             "Target spread over real positive pairs (in-fan rows whose target is a kept crop cell):"]
     for label, values in statistics.items():
         nearest = np.concatenate([v[0] for v in values])
         support = np.concatenate([v[1] for v in values])

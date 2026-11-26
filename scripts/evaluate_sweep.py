@@ -28,6 +28,7 @@ import overfit_one_kidney as o
 import pilot
 from ctus.markova import geometry as g
 from ctus.markova import networks as n
+from ctus.markova import pose as p
 
 
 def main():
@@ -37,7 +38,7 @@ def main():
     checkpoint = torch.load(checkpoint_path)
     training, held_out, reference = pilot.split()
     assert sorted(training) == sorted(checkpoint["training_kidneys"]), "checkpoint was not trained on the pilot split"
-    model = n.DescriptorModel().cuda()
+    model = n.DescriptorModel(widths=checkpoint.get("widths", n.WIDTHS)).cuda()
     model.load_state_dict(checkpoint["model"])
     model.eval()
 
@@ -76,10 +77,12 @@ def main():
     o.write_csv(output.with_suffix(".csv"), rows)
 
     say("")
+    say("Paper metrics (Markova Tables 1-2, initial pose), multi frame, one pose per kidney:")
     for group in ("held out", "reference"):
         part = [r for r in rows if r["group"] == group]
         frames = sum(r["kidney_frames"] for r in part)
-        say(f"{group:10}: single frame 10/10 {sum(r['single_10_10'] for r in part)}/{frames}, "
+        say(f"  {group:10}: {p.paper_metrics_line([r['rotation_deg'] for r in part], [r['displacement_mm'] for r in part])}")
+        say(f"  {'':10}  secondary: single frame 10/10 {sum(r['single_10_10'] for r in part)}/{frames}, "
             f"15/20 {sum(r['single_15_20'] for r in part)}/{frames} | multi frame 10/10 "
             f"{sum(r['pose_10_10'] for r in part)}/{len(part)}, 15/20 {sum(r['pose_15_20'] for r in part)}/{len(part)} "
             f"kidneys | oracle sweep {sum(r['oracle_pass'] for r in part)}/{len(part)}")

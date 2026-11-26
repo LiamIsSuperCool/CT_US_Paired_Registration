@@ -39,8 +39,8 @@ def training_step(model, optimiser, example):
     """Forward and backward for one pair (optimiser.step() is left to the caller). None if unsupervised."""
     us = model.us(torch.from_numpy(example["us"])[None, None].cuda())[0].flatten(1).T
     ct = s.crop_descriptors(model.ct(torch.from_numpy(example["ct"])[None, None].cuda())[0], example)
-    loss = L.matching_loss(us, ct, model.alpha, example["in_fan"], example["eligible"],
-                           example["weights"], example["matched"])
+    loss = L.matching_loss(us, ct, model.alpha, example["in_fan"], example["weights"], example["matched"],
+                           example["sink"])
     if loss is None:
         return None
     optimiser.zero_grad()
@@ -62,8 +62,8 @@ def train(kidneys, steps, seed, log_every=50, log_path=None, quiet=False):
             skipped += 1
             continue
         row = {"step": step, "loss": loss.item(), "kind": example["kind"], "kidney": example["kidney"],
-               "plane": example["plane"], "supervised_rows": int(example["eligible"].sum()),
-               "sink_target_share": float(1 - example["matched"].mean()) if len(example["matched"]) else 0.0,
+               "plane": example["plane"], "supervised_rows": int(example["matched"].sum() + example["sink"].sum()),
+               "sink_target_share": float(example["sink"].sum() / max(example["matched"].sum() + example["sink"].sum(), 1)),
                "grad_us": gradient_norm(model.us), "grad_ct": gradient_norm(model.ct),
                "grad_alpha": float(model.alpha.grad.abs()), "alpha": float(model.alpha.detach())}
         optimiser.step()

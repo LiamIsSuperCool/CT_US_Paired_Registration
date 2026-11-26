@@ -1,22 +1,28 @@
 """
-Build step 7: inner-patient pilot. Does the step-6 recipe work on kidneys the model has never seen?
+Build step 7: inner-patient pilot. Does the training recipe work on kidneys the model has never seen?
 
 Split (fixed before training): the training patients of outer fold 1 (folds 2-5, 32 patients),
 minus 4 held-out patients drawn with seed 0 (701 excluded: it was the step-6 development kidney).
-Fold 1 itself stays untouched. Train on the other 28 patients with the frozen step-6 settings:
-FP32, AdamW 3e-4, weight decay 0.01, one frame + one 224^3 crop per step, far-row sink 0.5,
-30,000 steps, seed 0. Nothing is tuned on the held-out patients; this run checks the pipeline.
+Fold 1 itself stays untouched. Train on the other 28 patients: Markova Eq. 3-4 loss over every
+in-fan US cell (loss.py), PolyCrop + Gaussian noise + random crops (sampler.py), FP32, AdamW 3e-4,
+weight decay 0.01, one frame + one 224^3 crop per step, 30,000 steps, seed 0 (optimiser, steps and
+batch are not in the paper). Nothing is tuned on the held-out patients.
 
-Evaluation at 5k, 10k, 20k and 30k steps, whole CT, frozen match rule and RANSAC (as in step 6),
-on all 11 frames of every held-out kidney, and of 2 training kidneys as a reference:
-    pose success at 10 deg / 10 mm and 15 deg / 20 mm (displacement at the frame centre)
-    kidney rows accepted, match error of accepted kidney rows, far rows (> 10 mm) accepted
-    frames with no kidney (sweep ends): accepted rows there are all false accepts
+Evaluation at 5k, 10k, 20k and 30k steps, whole CT, frozen match rule and RANSAC, on all 11 frames
+of every held-out kidney and of 2 training kidneys as a reference:
+    the paper's initial-pose metrics (Markova Tables 1-2): rotation and translation error
+    mean +- std (median), < 25 deg & < 25 mm, > 50 deg or > 50 mm; single frame (each frame with
+    a kidney) and multi frame (all 11 frames in one RANSAC, one pose per kidney)
+    secondary: 10 deg / 10 mm and 15 deg / 20 mm on the initial pose (stricter than the paper,
+    whose 10/10 and 15/20 rows are after a local refinement we do not have)
+    match diagnostics: kidney rows accepted, their match error, far rows accepted, false accepts
+    on frames without kidney
 No pass bar: this is a pilot. The perfect-match oracle on the same frames is the upper limit.
 
-Run from the project root (about 3.5 h):
-    .venv/bin/python scripts/pilot.py --run-name pilot_fold1
-Output: outputs/runs/<run-name>/{split.txt, oracle.csv, log.csv, eval.csv, summary.txt, model_<step>.pt}
+Run from the project root (about 4 h):
+    .venv/bin/python -W ignore scripts/pilot.py --run-name pilot_fold1_paper
+Output: outputs/runs/<run-name>/{split.txt, oracle.csv, log.csv, eval.csv, sweep.csv, summary.txt,
+        model_<step>.pt}
 """
 
 import argparse
@@ -33,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import overfit_one_kidney as o
 from ctus.markova import geometry as g
 from ctus.markova import networks as n
+from ctus.markova import pose as p
 from ctus.markova import sampler as s
 from train import training_step
 
@@ -55,7 +62,7 @@ def split():
 
 
 def summarise(rows, label):
-    """One line per group of frames: pose success and match quality, frames with a kidney vs without."""
+    """One line per group of frames: paper metrics (single frame) and match quality."""
     kidney = [r for r in rows if r["eligible"] > 0]
     empty = [r for r in rows if r["eligible"] == 0]
     pose10 = sum(r["rotation_deg"] <= 10 and r["displacement_mm"] <= 10 for r in kidney)
@@ -63,18 +70,26 @@ def summarise(rows, label):
     accepted = sum(r["accepted_eligible"] for r in kidney) / max(sum(r["eligible"] for r in kidney), 1)
     far = sum(r["accepted_ineligible_in_fan"] for r in kidney) / max(sum(r["far_rows"] for r in kidney), 1)
     error = np.nanmedian([r["accepted_median_mm"] for r in kidney]) if kidney else np.nan
-    line = (f"  {label:22} kidney frames {len(kidney):3}: pose 10/10 {pose10:3} ({pose10 / max(len(kidney), 1):4.0%}), "
-            f"15/20 {pose15:3} ({pose15 / max(len(kidney), 1):4.0%}) | kidney rows accepted {accepted:4.0%} | "
-            f"accepted error median {error:5.1f} mm | far rows accepted {far:5.1%}")
+    line = (f"  {label:22} single frame: "
+            f"{p.paper_metrics_line([r['rotation_deg'] for r in kidney], [r['displacement_mm'] for r in kidney])}\n"
+            f"  {'':22} secondary 10/10 {pose10}/{len(kidney)}, 15/20 {pose15}/{len(kidney)} | kidney rows "
+            f"accepted {accepted:.0%} | accepted error median {error:.1f} mm | far rows accepted {far:.1%}")
     if empty:
         false = [r["accepted_ineligible_in_fan"] for r in empty]
         line += f" | empty frames {len(empty)}: accepted rows median {np.median(false):.0f}, max {max(false)}"
     return line
 
 
+def sweep_line(sweeps, label):
+    """Multi frame (one pose per kidney): paper metrics plus the secondary 10/10 and 15/20 counts."""
+    return (f"  {label:22} multi frame:  "
+            f"{p.paper_metrics_line([r['rotation_deg'] for r in sweeps], [r['displacement_mm'] for r in sweeps])} | "
+            f"10/10 {sum(r['pose_10_10'] for r in sweeps)}/{len(sweeps)}, 15/20 {sum(r['pose_15_20'] for r in sweeps)}/{len(sweeps)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--run-name", default="pilot_fold1")
+    parser.add_argument("--run-name", default="pilot_fold1_paper")
     output = g.PROJECT_ROOT / "outputs" / "runs" / parser.parse_args().run_name
     output.mkdir(parents=True, exist_ok=True)
     lines = []
@@ -107,7 +122,7 @@ def main():
     model = n.DescriptorModel().cuda()
     optimiser = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=0.01)
     sampler = s.TrainingSampler(training, SEED)
-    log, evaluations, skipped, start = [], [], 0, time.time()
+    log, evaluations, sweep_rows, skipped, start = [], [], [], 0, time.time()
     for step in range(1, STEPS + 1):
         example = sampler(step)
         loss = training_step(model, optimiser, example)
@@ -136,16 +151,21 @@ def main():
                 for r in o.evaluate(model, kidney, step, matches):
                     rows[group].append(r)
                     evaluations.append({"kidney": name, "group": group, **r})
-                sweeps[group].append(o.sweep_pose(kidney, matches))
+                sweep = o.sweep_pose(kidney, matches)
+                sweeps[group].append(sweep)
+                sweep_rows.append({"step": step, "kidney": name, "group": group, **sweep})
+                del kidney
+                torch.cuda.empty_cache()
             o.write_csv(output / "eval.csv", evaluations)
+            o.write_csv(output / "sweep.csv", sweep_rows)
             say(f"step {step} ({time.time() - start:.0f} s, {skipped} steps skipped so far)")
             for group, group_rows in rows.items():
                 say(summarise(group_rows, group))
-                part = sweeps[group]
-                say(f"  {'':22} multi frame (11 frames, one RANSAC): 10/10 {sum(r['pose_10_10'] for r in part)}"
-                    f"/{len(part)} kidneys, 15/20 {sum(r['pose_15_20'] for r in part)}/{len(part)}")
-            for name in held_out:
-                say(summarise([e for e in evaluations if e["step"] == step and e["kidney"] == name], f"  {name}"))
+                say(sweep_line(sweeps[group], group))
+            for row in sweep_rows:
+                if row["step"] == step:
+                    say(f"    {row['kidney']:6} {row['group']:18} multi frame {row['rotation_deg']:6.1f} deg "
+                        f"{row['displacement_mm']:6.1f} mm ({row['ransac_inliers']} inliers of {row['matches']} matches)")
     say("")
     say(f"Done. Skipped steps (no supervised rows): {skipped}; distractor fallbacks {sampler.fallbacks}")
 

@@ -5,10 +5,13 @@ kidney masks (scripts/build_frames.py, build_ct_cache.py, build_training_targets
   1. replay: the same (seed, step) gives the same kidney, plane, crop and targets
   2. crops are 224^3 (or the whole axis when shorter), inside the CT, origins on multiples of 8;
      kept cells drop 4 cells only at faces inside the CT
-  3. positives contain matched rows; distractors contain none
+  3. positives contain matched rows; distractors contain none; every in-fan row is matched,
+     sink or ignored, and the weights sit only on matched rows
   4. the positive / distractor mix over 200 steps is near 75 / 25
   5. planted matches: perfect descriptors -> frozen match rule -> RANSAC recover the frame pose
      within 10 deg / 10 mm (the whole chain the trained model will use)
+  6. PolyCrop only removes fan pixels, removes some on average, and the masked pixels are zero;
+     augment=False gives the plain frame (evaluation)
 
 Run from the project root:
     .venv/bin/python tests/test_sampler.py
@@ -54,7 +57,10 @@ def test_crops_positives_distractors_and_mix():
         low, high = s.kept_cells(origin, shape)
         assert np.array_equal(high - low, example["crop_cells"])
         assert np.all(np.where(origin > 0, low == origin // 8 + 4, low == 0))
-        if example["kind"] == "positive" and example["eligible"].any():
+        assert len(example["matched"]) == example["in_fan"].sum() == len(example["weights"])
+        assert not (example["matched"] & example["sink"]).any()
+        assert np.all(example["weights"][~example["matched"]] == 0)
+        if example["kind"] == "positive" and example["in_fan"].any():
             assert example["matched"].any()
         if example["kind"] == "distractor":
             assert not example["matched"].any()
@@ -67,9 +73,9 @@ def test_crops_positives_distractors_and_mix():
 def test_planted_matches_recover_the_pose():
     sampler = s.TrainingSampler(KIDNEYS, seed=0)
     for kidney in KIDNEYS:
-        example = sampler.example(kidney, 5, "positive", np.random.default_rng(1), jitter_mm=0.0)
+        example = sampler.example(kidney, 5, "positive", np.random.default_rng(1), jitter_mm=0.0, augment=False)
         weights, matched = example["weights"], example["matched"]
-        rows = np.flatnonzero(example["eligible"])[matched]
+        rows = np.flatnonzero(example["in_fan"])[matched]
         nearest = weights[matched].argmax(axis=1)                  # the correct CT cell per row
         cells = weights.shape[1]
         # perfect descriptors: CT cell j = one-hot(j); US row i = 10 x one-hot(its correct cell)
@@ -88,6 +94,25 @@ def test_planted_matches_recover_the_pose():
         angle, distance = p.pose_error(estimate, example["frame_to_ct"], source.mean(axis=0))
         print(f"        {kidney}: {len(rows)} planted matches -> {angle:.2f} deg, {distance:.2f} mm")
         assert p.success(angle, distance)
+
+
+def test_polycrop_and_noise():
+    frames = np.load(s.FRAMES / "701R.npz")
+    valid = frames["valid"][5]
+    kept = []
+    for seed in range(50):
+        cropped = s.polycrop(valid, np.random.default_rng(seed))
+        assert not (cropped & ~valid).any()
+        kept.append(cropped.sum() / valid.sum())
+    print(f"        PolyCrop keeps {np.mean(kept):.0%} of the fan on average (min {min(kept):.0%})")
+    assert 0.3 < np.mean(kept) < 0.95
+    sampler = s.TrainingSampler(["701R"], seed=0)
+    example = sampler.example("701R", 5, "positive", np.random.default_rng(3))
+    assert np.all(example["us"][~example["valid"]] == 0)
+    plain = sampler.example("701R", 5, "positive", np.random.default_rng(3), augment=False)
+    from ctus.markova import networks as n
+    assert np.array_equal(plain["valid"], valid)
+    assert np.array_equal(plain["us"], n.normalise_us(frames["images"][5], valid))
 
 
 if __name__ == "__main__":

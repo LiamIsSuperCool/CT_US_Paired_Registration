@@ -93,7 +93,7 @@ def main():
     volume, _ = ct_cache.load("701")
     shape = np.array(volume.shape)
     whole = whole_descriptors(model.ct, volume)
-    kidney = sampler.example("701R", 5, "positive", np.random.default_rng(0), jitter_mm=0.0)
+    kidney = sampler.example("701R", 5, "positive", np.random.default_rng(0), jitter_mm=0.0, augment=False)
     highest = s.highest_origin(shape)
     random_origin = (np.random.default_rng(7).uniform(0, highest + 1) // 8 * 8).astype(int)
     crops = {"701 kidney-centred": kidney["origin"], "701 low corner": np.zeros(3, int),

@@ -1,5 +1,9 @@
 """
-Build step 6: can the model learn the matching at all? Overfit one training kidney (701R; it is in
+Build step 6: can the model learn the matching at all?
+
+Re-run 2026-11-26 with the paper's loss (Markova Eq. 3-4 over every in-fan US cell, loss.py) and
+augmentation (PolyCrop + Gaussian noise in 6b; 6a uses the plain frame). The far-row sink is gone;
+the gates below are unchanged. Overfit one training kidney (701R; it is in
 fold 4, so a training kidney when fold 1 is the test fold). Protocol frozen in .ai_duo/20261125_135249.
 
 Stage 0, oracle (no training): every eligible US cell is mapped through the reference pose to the
@@ -25,7 +29,7 @@ cells (the candidate-pool gap between training and test), and the share of wrong
 off) that lie outside a 224^3 window around the true point.
 
 Run from the project root (about 1.5 h):
-    .venv/bin/python scripts/overfit_one_kidney.py --run-name overfit_701R_farsink
+    .venv/bin/python -W ignore scripts/overfit_one_kidney.py --run-name overfit_701R_paper
     (the first run, overfit_701R, had no far-row sink: loss.FAR_SINK_WEIGHT was effectively 0)
 Output: outputs/runs/<run-name>/{model_init.pt, model_6a.pt, model_6b.pt, oracle.csv, log_6a.csv,
         log_6b.csv, eval_6b.csv, summary.txt}
@@ -75,7 +79,8 @@ class Kidney:
         self.centres = g.apply(self.affine, grid * s.CELL + (s.CELL - 1) / 2)
         self.frame_xyz = s.us_cell_frame_coordinates()
         sampler = s.TrainingSampler([name], seed=SEED)
-        self.frames = [sampler.example(name, plane, "positive", np.random.default_rng(plane), jitter_mm=0.0)
+        self.frames = [sampler.example(name, plane, "positive", np.random.default_rng(plane), jitter_mm=0.0,
+                                      augment=False)
                        for plane in range(11)]
         pixel_to_world = s._kidney_data(name)[0]["pixel_to_world"]
         for plane, frame in enumerate(self.frames):
@@ -300,7 +305,7 @@ def main():
     with torch.inference_mode():
         us = model.us(torch.from_numpy(example["us"])[None, None].cuda())[0].flatten(1).T
         ct = s.crop_descriptors(model.ct(torch.from_numpy(example["ct"])[None, None].cuda())[0], example)
-        rows = np.flatnonzero(example["eligible"])[example["matched"]]
+        rows = np.flatnonzero(example["in_fan"])[example["matched"] & example["eligible"][example["in_fan"]]]
         best = (us[torch.from_numpy(rows).cuda()] @ ct.T).argmax(dim=1).cpu().numpy()
         _, accepted, _ = matching.match(us[torch.from_numpy(example["in_fan"]).cuda()], ct, model.alpha)
     model.train()

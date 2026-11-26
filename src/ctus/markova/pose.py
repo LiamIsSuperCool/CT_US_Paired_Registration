@@ -177,3 +177,36 @@ def pose_error(estimated, truth, point):
 
 def success(rotation_deg, distance_mm, max_deg=10.0, max_mm=10.0):
     return rotation_deg < max_deg and distance_mm < max_mm
+
+
+def paper_metrics(rotations_deg, displacements_mm):
+    """
+    The initial-pose rows of Markova Tables 1-2: rotation and translation error as mean +- std
+    (median), the share with < 25 deg and < 25 mm, and the share with > 50 deg or > 50 mm.
+    A failed RANSAC (NaN) counts as a > 50 / > 50 case and never as < 25 / < 25; mean, std and
+    median are over the poses that exist (their number is reported). The paper reports no
+    failures; our RANSAC can refuse, so this rule is ours.
+    """
+    rotation = np.asarray(rotations_deg, float)
+    displacement = np.asarray(displacements_mm, float)
+    found = ~np.isnan(rotation)
+    total = len(rotation)
+    good = found & (rotation < 25) & (displacement < 25)
+    bad = ~found | (rotation > 50) | (displacement > 50)
+
+    def spread(values):
+        values = values[found]
+        if not len(values):
+            return "  -"
+        return f"{values.mean():.1f} +- {values.std():.1f} ({np.median(values):.1f})"
+
+    return {"cases": total, "poses_found": int(found.sum()),
+            "rotation": spread(rotation), "translation": spread(displacement),
+            "under_25": float(good.sum() / max(total, 1)), "over_50": float(bad.sum() / max(total, 1))}
+
+
+def paper_metrics_line(rotations_deg, displacements_mm):
+    """One readable line of paper_metrics."""
+    m = paper_metrics(rotations_deg, displacements_mm)
+    return (f"rot {m['rotation']} deg | trans {m['translation']} mm | <25&<25 {m['under_25']:.0%} | "
+            f">50|>50 {m['over_50']:.0%} | poses {m['poses_found']}/{m['cases']}")

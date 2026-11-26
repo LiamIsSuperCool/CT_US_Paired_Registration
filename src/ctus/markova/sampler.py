@@ -1,16 +1,23 @@
 """
-Training pairs (build step 4e): one frozen frame + one 160^3 CT crop of the same patient.
+Training pairs: one frozen frame + one 224^3 CT crop of the same patient.
 
 Per step (seeded by (seed, step), so a run can be replayed exactly):
   - a training kidney uniformly, then one of its 11 frozen planes uniformly
   - 75% positive: crop centred on the CT renal pelvis landmark, moved by up to +-20 mm per axis
     (uniform), origin snapped down to a multiple of 8 voxels, kept inside the CT; must contain at
     least one matched row, otherwise redrawn (up to 20 times)
-  - 25% distractor: a random crop of the same CT (origin multiple of 8) that contains none of the
-    eligible rows' targets; the other kidney may be inside (a hard negative). If none is found in
-    50 tries, a positive is used instead and counted
-No PolyCrop and no in-plane augmentation in the baseline (agreed: the first overfit tests the
-paired geometry alone).
+  - 25% distractor: a random crop of the same CT (origin multiple of 8) in which no US cell has
+    its partner (every supervised row gets the sink target). If none is found in 50 tries, a
+    positive is used instead and counted
+  ("random cropping", Markova Sec. 3.1; the 75/25 mix and the +-20 mm are our choices)
+
+Augmentation (Markova Sec. 3.1; parameters not in the paper, our choices), training only:
+  - PolyCrop: the outer part of the US frame is set to zero with a random convex polygon:
+    5-8 vertices at evenly spaced, jittered angles around the centre of the fan, at 50-100% of the
+    fan's largest radius (about 65% of the fan kept on average, at least ~30%); the cells that lose their image leave the loss (loss.us_cell_rows)
+  - Gaussian noise: US (after standardisation) sigma ~ U(0, 0.2) on the remaining fan pixels;
+    CT (after scaling to [0, 1]) sigma ~ U(0, 0.02), i.e. up to 10 HU
+Evaluation frames use augment=False.
 
 Crop origins are multiples of 8, so crop cell (i, j, k) is whole-CT cell (i, j, k) + origin / 8.
 
@@ -18,13 +25,14 @@ Kept cells (.ai_duo/20261125_135249): the CT encoder has no normalisation and ea
 68 voxels (30 beyond its own cell on each side), so a crop cell equals the whole-CT cell unless it
 is within 4 cells (32 voxels) of a crop face that lies INSIDE the CT. Only kept cells are
 candidates and targets. Crops are 224^3 (28 cells), so a crop with all faces inside the CT keeps
-the central 20^3 = 8,000 cells, as many as the earlier 160^3 crops. On an axis shorter than 224
-voxels the crop covers the whole axis and both faces are real CT faces (nothing removed).
+the central 20^3 = 8,000 cells. On an axis shorter than 224 voxels the crop covers the whole axis
+and both faces are real CT faces (nothing removed).
 """
 
 from functools import lru_cache
 
 import numpy as np
+from scipy.spatial import ConvexHull
 
 from ctus.markova import ct_cache
 from ctus.markova import geometry as g
@@ -37,6 +45,31 @@ BAND_CELLS = 4
 POSITIVE_SHARE = 0.75
 JITTER_MM = 20.0
 CELL = 8
+POLYCROP_VERTICES = (5, 8)
+POLYCROP_RADIUS = (0.5, 1.0)
+US_NOISE_MAX = 0.2
+CT_NOISE_MAX = 0.02
+
+
+def polycrop(valid, rng):
+    """PolyCrop (Markova Sec. 3.1): `valid` restricted to a random convex polygon around the fan centre."""
+    pixels = np.argwhere(valid)
+    if len(pixels) < 3:
+        return valid
+    centre = pixels.mean(axis=0)
+    largest = np.linalg.norm(pixels - centre, axis=1).max()
+    count = rng.integers(POLYCROP_VERTICES[0], POLYCROP_VERTICES[1] + 1)
+    # evenly spaced angles with jitter, so the polygon always surrounds the fan centre
+    angles = (np.arange(count) + rng.uniform(-0.4, 0.4, count)) * 2 * np.pi / count + rng.uniform(0, 2 * np.pi)
+    radii = rng.uniform(*POLYCROP_RADIUS, count) * largest
+    vertices = centre + np.column_stack([np.cos(angles), np.sin(angles)]) * radii[:, None]
+    try:
+        hull = ConvexHull(vertices)
+    except Exception:                                    # degenerate polygon: no crop this time
+        return valid
+    grid = np.argwhere(np.ones(valid.shape, bool))
+    inside = np.all(grid @ hull.equations[:, :2].T + hull.equations[:, 2] <= 0, axis=1).reshape(valid.shape)
+    return valid & inside
 
 
 def frame_to_us(pixel_to_world, size=128, pixel_mm=1.25):
@@ -111,16 +144,18 @@ class TrainingSampler:
         kind = "positive" if rng.random() < POSITIVE_SHARE else "distractor"
         return self.example(kidney, plane, kind, rng)
 
-    def example(self, kidney, plane, kind, rng, jitter_mm=JITTER_MM):
+    def example(self, kidney, plane, kind, rng, jitter_mm=JITTER_MM, augment=True):
         frames, kidney_pixels, reference, pelvis = _kidney_data(kidney)
         image, valid = frames["images"][plane], frames["valid"][plane]
         if kidney_pixels is None:
             raise FileNotFoundError(f"run scripts/build_training_targets.py first ({kidney}_kidney.npz missing)")
+        if augment:
+            valid = polycrop(valid, rng)
         in_fan, eligible = L.us_cell_rows(valid, kidney_pixels[plane])
         to_ct = reference @ frame_to_us(frames["pixel_to_world"][plane])
         volume, affine = ct_cache.load(kidney[:3])
         shape = np.array(volume.shape)
-        mapped_world = g.apply(to_ct, us_cell_frame_coordinates()[eligible])
+        mapped_world = g.apply(to_ct, us_cell_frame_coordinates()[in_fan])
         mapped_grid = g.apply(np.linalg.inv(affine), mapped_world)
 
         highest = highest_origin(shape)
@@ -130,7 +165,8 @@ class TrainingSampler:
 
         def targets(origin):
             low, high = kept_cells(origin, shape)
-            return L.soft_targets(mapped_grid - low * CELL, high - low)
+            crop_voxels = np.minimum(origin + CROP, shape) - origin
+            return L.soft_targets(mapped_grid - origin, low - origin // CELL, high - low, crop_voxels)
 
         origin = None
         if kind == "distractor":
@@ -147,14 +183,18 @@ class TrainingSampler:
             for _ in range(20):
                 jitter = rng.uniform(-jitter_mm, jitter_mm, 3) / g.CT_SPACING_MM
                 origin = snapped(pelvis_grid + jitter - CROP / 2)
-                if targets(origin)[1].any() or not eligible.any():
+                if targets(origin)[1].any() or not in_fan.any():
                     break
-        weights, matched = targets(origin)
+        weights, matched, sink = targets(origin)
         low, high = kept_cells(origin, shape)
-        crop = volume[origin[0]:origin[0] + CROP, origin[1]:origin[1] + CROP, origin[2]:origin[2] + CROP]
+        crop = n.normalise_ct(volume[origin[0]:origin[0] + CROP, origin[1]:origin[1] + CROP, origin[2]:origin[2] + CROP])
+        us = n.normalise_us(image, valid)
+        if augment:
+            us = np.where(valid, us + rng.uniform(0, US_NOISE_MAX) * rng.standard_normal(us.shape, np.float32), 0).astype(np.float32)
+            crop = crop + np.float32(rng.uniform(0, CT_NOISE_MAX)) * rng.standard_normal(crop.shape, np.float32)
         return {"kidney": kidney, "plane": plane, "kind": kind, "origin": origin,
-                "us": n.normalise_us(image, valid), "ct": n.normalise_ct(crop),
+                "us": us, "ct": crop, "valid": valid,
                 "in_fan": in_fan, "eligible": eligible, "weights": weights.astype(np.float32),
-                "matched": matched, "mapped_voxels": mapped_grid - low * CELL, "crop_cells": high - low,
-                "cell_low": low,
+                "matched": matched, "sink": sink, "mapped_voxels": mapped_grid - low * CELL,
+                "crop_cells": high - low, "cell_low": low,
                 "frame_to_ct": to_ct, "ct_affine": affine}
