@@ -129,15 +129,21 @@ def main():
             torch.save({"model": model.state_dict(), "step": step, "training_kidneys": training},
                        output / f"model_{step // 1000}k.pt")
             rows = {"held out": [], "training reference": []}
+            sweeps = {"held out": [], "training reference": []}
             for name in held_out + reference:
-                for r in o.evaluate(model, o.Kidney(name), step):
-                    group = "held out" if name in held_out else "training reference"
+                kidney, matches = o.Kidney(name), []
+                group = "held out" if name in held_out else "training reference"
+                for r in o.evaluate(model, kidney, step, matches):
                     rows[group].append(r)
                     evaluations.append({"kidney": name, "group": group, **r})
+                sweeps[group].append(o.sweep_pose(kidney, matches))
             o.write_csv(output / "eval.csv", evaluations)
             say(f"step {step} ({time.time() - start:.0f} s, {skipped} steps skipped so far)")
             for group, group_rows in rows.items():
                 say(summarise(group_rows, group))
+                part = sweeps[group]
+                say(f"  {'':22} multi frame (11 frames, one RANSAC): 10/10 {sum(r['pose_10_10'] for r in part)}"
+                    f"/{len(part)} kidneys, 15/20 {sum(r['pose_15_20'] for r in part)}/{len(part)}")
             for name in held_out:
                 say(summarise([e for e in evaluations if e["step"] == step and e["kidney"] == name], f"  {name}"))
     say("")

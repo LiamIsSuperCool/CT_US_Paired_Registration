@@ -148,6 +148,17 @@ def _random_triples(count, number, rng):
     return np.stack([first, second, third], axis=1)
 
 
+def to_central_frame(points, frame_to_us, central_to_us):
+    """
+    Multi-frame variant (paper section 2.3): move points from one frame's coordinates (mm) into
+    the coordinates of the central frame, using only the US tracking (frame -> US world), never the
+    CT ground truth. Matches from all frames can then go into one RANSAC; the pose it finds maps
+    the central frame to CT.
+    """
+    relative = np.linalg.inv(central_to_us) @ frame_to_us
+    return np.asarray(points, float) @ relative[:3, :3].T + relative[:3, 3]
+
+
 def as_matrix(rotation, translation):
     matrix = np.eye(4)
     matrix[:3, :3] = rotation

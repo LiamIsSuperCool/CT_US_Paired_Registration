@@ -59,6 +59,7 @@ EVALUATE_AT = (1000, 2000, 5000, 10000)
 # because 10 mm cells on a small kidney patch cannot fix the rotation to 5 deg. Displacement <= 2.1 mm.
 POSE_DEG, POSE_MM = 10.0, 10.0
 SEED = 0
+CENTRAL_PLANE = 5          # elevation offset 0 mm (frames.OFFSETS_MM = -25 ... 25 in 5 mm steps)
 
 
 class Kidney:
@@ -76,6 +77,9 @@ class Kidney:
         sampler = s.TrainingSampler([name], seed=SEED)
         self.frames = [sampler.example(name, plane, "positive", np.random.default_rng(plane), jitter_mm=0.0)
                        for plane in range(11)]
+        pixel_to_world = s._kidney_data(name)[0]["pixel_to_world"]
+        for plane, frame in enumerate(self.frames):
+            frame["frame_to_us"] = s.frame_to_us(pixel_to_world[plane])                  # the US "tracking"
         for frame in self.frames:
             frame["truth"] = g.apply(frame["frame_to_ct"], self.frame_xyz)           # (256, 3) world
             voxel = g.apply(np.linalg.inv(self.affine), frame["truth"])
@@ -89,6 +93,11 @@ class Kidney:
     def ct_descriptors(self, model):
         with torch.inference_mode():
             return model.ct(torch.from_numpy(n.normalise_ct(self.volume))[None, None].cuda())[0].flatten(1).T
+
+    def in_central_frame(self, plane, points):
+        """Frame points of `plane` in central-frame coordinates (US tracking only, no ground truth)."""
+        return p.to_central_frame(points, self.frames[plane]["frame_to_us"],
+                                  self.frames[CENTRAL_PLANE]["frame_to_us"])
 
 
 def ransac(source, target, ids, seed):
@@ -119,12 +128,40 @@ def oracle(kidney):
     return rows
 
 
+def sweep_pose(kidney, matches, seed=0):
+    """
+    Multi-frame variant (paper section 2.3): one RANSAC on the matches of all 11 frames, moved into
+    central-frame coordinates with the US tracking. `matches` holds one (plane, frame points, CT
+    points, CT cell ids) tuple per frame. Errors are against the central frame's reference pose,
+    displacement at the central frame's centre. A failed RANSAC gives NaN errors and no pass.
+    """
+    source = np.vstack([kidney.in_central_frame(plane, points) for plane, points, _, _ in matches])
+    target = np.vstack([t for _, _, t, _ in matches])
+    ids = np.concatenate([i for _, _, _, i in matches])
+    result = ransac(source, target, ids, seed)
+    angle, distance, _ = pose_check(result, kidney.frames[CENTRAL_PLANE]["frame_to_ct"])
+    return {"frames_with_matches": sum(len(i) > 0 for _, _, _, i in matches), "matches": len(ids),
+            "ransac_inliers": int(np.sum(result["inliers"])) if result is not None else 0,
+            "rotation_deg": angle, "displacement_mm": distance,
+            "pose_10_10": bool(angle <= 10 and distance <= 10), "pose_15_20": bool(angle <= 15 and distance <= 20)}
+
+
+def oracle_sweep(kidney):
+    """Upper limit of the multi-frame variant: perfect cell matches for every eligible row of every frame."""
+    matches = []
+    for plane, frame in enumerate(kidney.frames):
+        ids = frame["oracle_id"][frame["eligible"]]
+        matches.append((plane, kidney.frame_xyz[frame["eligible"]], kidney.centres[ids], ids))
+    return sweep_pose(kidney, matches)
+
+
 def percentile(values, q):
     return float(np.percentile(values, q)) if len(values) else np.nan
 
 
-def evaluate(model, kidney, step):
-    """Whole-CT evaluation of all 11 frames with the frozen match rule."""
+def evaluate(model, kidney, step, matches=None):
+    """Whole-CT evaluation of all 11 frames with the frozen match rule. If `matches` is a list, the
+    accepted in-fan matches of each frame are appended to it for sweep_pose (multi-frame variant)."""
     model.eval()
     ct = kidney.ct_descriptors(model)
     rows = []
@@ -153,6 +190,9 @@ def evaluate(model, kidney, step):
             outside = np.any(np.abs(kidney.centres[best] - truth) > s.CROP * g.CT_SPACING_MM / 2, axis=1)
             # pose from every accepted in-fan row (no ground-truth culling)
             result = ransac(kidney.frame_xyz[in_fan][accepted], kidney.centres[best[accepted]], best[accepted], plane)
+            if matches is not None:
+                matches.append((plane, kidney.frame_xyz[in_fan][accepted], kidney.centres[best[accepted]],
+                                best[accepted]))
             angle, distance, pose_ok = pose_check(result, frame["frame_to_ct"])
             acceptance = chosen.sum() / max(elig.sum(), 1)
             median, p90 = percentile(error[chosen], 50), percentile(error[chosen], 90)

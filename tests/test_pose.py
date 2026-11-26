@@ -110,6 +110,28 @@ def test_duplicate_targets_count_once():
     assert not p.ransac_pose(source2, target2, rng, target_ids=ids)["success"]
 
 
+def test_multi_frame_matches_recover_central_pose():
+    """Matches from 5 parallel tracked frames, moved into central-frame coordinates, give the
+    central frame's pose; with a planted 60% outlier share the pose is still exact."""
+    rng = np.random.default_rng(6)
+    us_from_central = random_pose(rng)                       # tracking of the central frame
+    ct_from_us = random_pose(rng)                            # the unknown registration
+    sources, targets = [], []
+    for offset in (-10, -5, 0, 5, 10):                       # frames 5 mm apart along elevation
+        us_from_frame = us_from_central @ p.as_matrix(np.eye(3), [0, 0, offset])
+        points = frame_points(rng, 30)
+        sources.append(p.to_central_frame(points, us_from_frame, us_from_central))
+        targets.append(apply(ct_from_us @ us_from_frame, points))
+    source, target = np.vstack(sources), np.vstack(targets)
+    wrong = rng.choice(len(source), int(0.6 * len(source)), replace=False)
+    target[wrong] += rng.uniform(30, 150, (len(wrong), 3)) * rng.choice([-1, 1], (len(wrong), 3))
+    result = p.ransac_pose(source, target, rng)
+    assert result["success"]
+    angle, distance = p.pose_error(p.as_matrix(result["rotation"], result["translation"]),
+                                   ct_from_us @ us_from_central, [0, 0, 0])
+    assert angle < 1e-6 and distance < 1e-6
+
+
 def test_pose_error_known_values():
     angle = np.radians(12)
     rotation = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1]])
