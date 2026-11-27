@@ -30,7 +30,7 @@ from ctus.models.markova.markova_encoders import (  # noqa: E402
 )
 from ctus.models.markova.markova_matching import MarkovaDualSoftmaxMatcher  # noqa: E402
 from ctus.models.markova.markova_spatial_loss import MarkovaSpatialCorrespondenceLoss  # noqa: E402
-from ctus.data.paired_dataset import PairedRegistrationDataset  # noqa: E402
+from ctus.data.paired_dataset import PairedRegistrationDataset, MultiPatchRegistrationDataset  # noqa: E402
 from ctus.models.markova.markova_run_utils import (  # noqa: E402
     balanced_sample_limit, load_verified_splits, save_json, train_batch,
 )
@@ -39,6 +39,10 @@ from ctus.models.markova.markova_run_utils import (  # noqa: E402
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--ct-patches", type=int, choices=(1, 2), default=1,
+                        help="1=original baseline, 2=greedy two-patch training")
+    parser.add_argument("--max-us-cells", type=int, default=256,
+                        help="Max US descriptors in each two-patch loss step")
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--weight-decay", type=float, default=1e-5)
     parser.add_argument("--beta", type=float, default=0.25, help="Spatial loss decay, inverse mm")
@@ -50,12 +54,13 @@ def arguments():
     parser.add_argument("--num-workers", type=int, default=0,
                         help="Use 0 on Windows initially")
     parser.add_argument("--log-every", type=int, default=25)
-    parser.add_argument("--save-every-steps", type=int, default=100)
+    parser.add_argument("--save-every-steps", type=int, default=0,
+                        help="Optional partial-epoch recovery files; never resume from those")
     parser.add_argument("--amp", action="store_true", help="Optional CUDA mixed precision")
     parser.add_argument("--resume", type=Path, default=None,
                         help="Resume from a previous latest.pt (epoch boundary recommended)")
-    parser.add_argument("--output", type=Path,
-                        default=Path("outputs/native_registration/markova_baseline_v1"))
+    parser.add_argument("--output", type=Path, required=True,
+                        help="Required unused output directory, to protect baseline checkpoints")
     return parser.parse_args()
 
 
@@ -80,7 +85,7 @@ def write_checkpoint(path, epoch, step, best_val_loss, models, optimizer,
 
 
 def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
-              epoch, total_epochs, log_every, save_every, recovery_callback):
+              epoch, total_epochs, log_every, save_every, recovery_callback, max_us_cells):
     training = optimizer is not None
     for model in models:
         model.train(training)
@@ -96,6 +101,7 @@ def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
             metrics = train_batch(
                 batch, models[0], models[1], models[2], criterion, device,
                 optimizer=optimizer, scaler=scaler, use_amp=amp,
+                max_us_cells=max_us_cells,
             )
 
         for key in result:
@@ -105,7 +111,7 @@ def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
         total_matches += metrics["matched"]
 
         if training and save_every > 0 and index % save_every == 0:
-            recovery_callback()
+            recovery_callback(index)
 
         if log_every > 0 and (index % log_every == 0 or index == len(loader)):
             label = "train" if training else "val"
@@ -129,7 +135,7 @@ def main():
     args = arguments()
     torch.set_num_threads(min(8, torch.get_num_threads()))
 
-    if args.epochs < 1 or args.lr <= 0 or args.num_workers < 0:
+    if args.epochs < 1 or args.lr <= 0 or args.num_workers < 0 or args.max_us_cells < 1:
         raise ValueError("Check epochs, learning rate and num_workers.")
 
     random.seed(args.seed)
@@ -140,6 +146,13 @@ def main():
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     output = args.output if args.output.is_absolute() else PROJECT_ROOT / args.output
+    protected_baseline = PROJECT_ROOT / "outputs" / "native_registration" / "markova_baseline_v1"
+    if output.resolve() == protected_baseline.resolve():
+        raise ValueError("Refusing to write training outputs into the baseline directory.")
+    if args.resume is None and output.exists() and any(output.iterdir()):
+        raise FileExistsError(f"Output folder is not empty: {output}. Choose a new run name.")
+    if args.resume is not None and Path(args.resume).name != "latest.pt":
+        raise ValueError("Resume only from an epoch-complete latest.pt, never recovery.pt.")
     output.mkdir(parents=True, exist_ok=True)
 
     generated_root = PROJECT_ROOT / "Data" / "Generated_US_2D"
@@ -149,8 +162,10 @@ def main():
 
     train_rows = balanced_sample_limit(splits["train"], args.max_train_samples, args.seed)
     val_rows = balanced_sample_limit(splits["val"], args.max_val_samples, args.seed)
-    train_data = PairedRegistrationDataset(train_rows, generated_root, trusted_root)
-    val_data = PairedRegistrationDataset(val_rows, generated_root, trusted_root)
+    dataset_class = (MultiPatchRegistrationDataset if args.ct_patches == 2
+                     else PairedRegistrationDataset)
+    train_data = dataset_class(train_rows, generated_root, trusted_root)
+    val_data = dataset_class(val_rows, generated_root, trusted_root)
 
     train_loader = DataLoader(train_data, batch_size=1, shuffle=True,
                               num_workers=args.num_workers, pin_memory=(device.type == "cuda"))
@@ -174,11 +189,17 @@ def main():
     if args.resume is not None:
         resume_file = args.resume if args.resume.is_absolute() else PROJECT_ROOT / args.resume
         checkpoint = torch.load(resume_file, map_location="cpu", weights_only=True)
+        if checkpoint.get("train_args", {}).get("ct_patches", 1) != args.ct_patches:
+            raise ValueError("Checkpoint CT patch count differs from requested training mode.")
+        if args.ct_patches == 2 and checkpoint.get("train_args", {}).get("max_us_cells") != args.max_us_cells:
+            raise ValueError("Checkpoint max-us-cells differs from requested setting.")
         if checkpoint.get("manifest_sha256") != manifest_hash:
             raise ValueError("Checkpoint dataset checksum does not match current manifest.")
         for model, key in zip(models, ("us_encoder", "ct_encoder", "matcher")):
             model.load_state_dict(checkpoint[key])
         optimizer.load_state_dict(checkpoint["optimizer"])
+        if resume_file.resolve() != (output / "latest.pt").resolve():
+            raise ValueError("Resume checkpoint must be latest.pt in the selected output directory.")
         start_epoch = int(checkpoint["epoch"]) + 1
         global_step = int(checkpoint.get("global_step", 0))
         best_val_loss = float(checkpoint["best_val_loss"])
@@ -194,7 +215,9 @@ def main():
         "train_samples": len(train_rows), "val_samples": len(val_rows),
         "train_patients": len({r["patient_id"] for r in train_rows}),
         "val_patients": len({r["patient_id"] for r in val_rows}),
-        "note": "Patch-local, reference-supervised training. Test patients never used.",
+        "ct_patches": args.ct_patches,
+        "max_us_cells": args.max_us_cells if args.ct_patches == 2 else None,
+        "note": "Reference-supervised local CT training; full CT used only for blind evaluation. No reflection. Test patients excluded.",
     })
 
     print(f"Device: {device} | train={len(train_rows)} | val={len(val_rows)} | epochs={args.epochs}", flush=True)
@@ -207,19 +230,20 @@ def main():
     for epoch in range(start_epoch, args.epochs + 1):
         current_epoch = epoch
 
-        def save_recovery():
+        def save_recovery(steps_this_epoch):
+            # Snapshot only: partial epochs are NOT eligible for exact resume.
             write_checkpoint(output / "recovery.pt", current_epoch - 1,
-                             global_step, best_val_loss, models, optimizer,
+                             global_step + steps_this_epoch, best_val_loss, models, optimizer,
                              config, manifest_hash)
 
         train_stats = run_epoch(
             train_loader, models, criterion, device, optimizer, scaler, args.amp,
-            epoch, args.epochs, args.log_every, args.save_every_steps, save_recovery,
+            epoch, args.epochs, args.log_every, args.save_every_steps, save_recovery, args.max_us_cells,
         )
         global_step += len(train_loader)
         val_stats = run_epoch(
             val_loader, models, criterion, device, None, None, False,
-            epoch, args.epochs, args.log_every, 0, lambda: None,
+            epoch, args.epochs, args.log_every, 0, lambda: None, args.max_us_cells,
         )
 
         row = {

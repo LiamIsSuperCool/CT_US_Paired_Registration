@@ -425,3 +425,95 @@ class PairedRegistrationDataset(Dataset):
                 "valid_match_count": int(valid_correspondences.sum()),
             },
         }
+
+
+class MultiPatchRegistrationDataset(PairedRegistrationDataset):
+    """Two real CT patches, selected by reference US coverage for *training*.
+
+    This is a training-only dataset. Reference geometry appears in targets and
+    metadata, never in inputs. The generated US data and its manifest are read
+    without modification. CT patch tensors have shape [P,1,K,J,I] before the
+    DataLoader adds a batch dimension.
+    """
+
+    def __init__(self, *args, num_patches=2, **kwargs):
+        if num_patches != 2:
+            raise ValueError("MultiPatchRegistrationDataset currently supports exactly 2 patches.")
+        super().__init__(*args, **kwargs)
+        self.num_patches = num_patches
+
+    @staticmethod
+    def _select_secondary_patch(points_ijk, valid_us, first_start_ijk, grid):
+        """Greedily maximize valid US cells covered beyond the first patch."""
+        points = np.asarray(points_ijk, dtype=np.float64).reshape(-1, 3)
+        valid = np.asarray(valid_us, dtype=bool).reshape(-1)
+        extent = np.asarray(grid["patch_shape"], dtype=np.float64) - 1.0
+        first_start = np.asarray(first_start_ijk, dtype=np.int64)
+        first_covered = valid & np.all(
+            (points >= first_start) & (points <= first_start + extent), axis=1
+        )
+        uncovered = valid & ~first_covered
+
+        best = None
+        best_additional = -1
+        for candidate in grid["patches"]:
+            start = np.asarray(candidate["start_voxel"], dtype=np.int64)
+            if np.array_equal(start, first_start):
+                continue
+            newly_covered = uncovered & np.all(
+                (points >= start) & (points <= start + extent), axis=1
+            )
+            gain = int(np.count_nonzero(newly_covered))
+            if gain > best_additional:
+                best = candidate
+                best_additional = gain
+
+        if best is None:
+            raise ValueError("CT patch grid contains fewer than two distinct patches.")
+        return best, int(first_covered.sum()), best_additional
+
+    def __getitem__(self, index):
+        primary = super().__getitem__(index)
+        record = self.records[int(index)]
+        first_start = primary["metadata"]["ct_patch_start_ijk"].numpy()
+        full_points = (
+            primary["targets"]["ct_patch_voxels_ijk"].numpy()
+            + first_start
+        )
+        valid_us = primary["targets"]["valid_us_cells"].numpy()
+        reference = self._reference_for(record, self._sample_path(record))
+        ct_image, grid = self._ct_for(record, reference)
+        second, covered_first, additional = self._select_secondary_patch(
+            full_points, valid_us, first_start, grid,
+        )
+        second_extracted = extract_ct_patch(
+            ct_image,
+            start_voxel=second["start_voxel"],
+            patch_shape=grid["patch_shape"],
+            normalize=True,
+            intensity_scale=self.ct_intensity_scale,
+        )
+        second_ct = torch.from_numpy(np.ascontiguousarray(
+            np.asarray(second_extracted["image"], dtype=np.float32).transpose(2, 1, 0)
+        )).unsqueeze(0)
+        patch_starts = np.stack([first_start, second["start_voxel"]], axis=0)
+        extent = np.asarray(grid["patch_shape"]) - 1
+        in_any = np.zeros_like(valid_us, dtype=bool)
+        for start in patch_starts:
+            in_any |= np.all(
+                (full_points >= start) & (full_points <= start + extent), axis=-1
+            )
+        union_valid = valid_us & in_any
+
+        primary["inputs"]["ct"] = torch.stack([
+            primary["inputs"]["ct"], second_ct,
+        ], dim=0)
+        primary["targets"]["ct_volume_voxels_ijk"] = torch.from_numpy(
+            np.ascontiguousarray(full_points, dtype=np.float32)
+        )
+        primary["targets"]["valid_correspondences"] = torch.from_numpy(union_valid.copy())
+        primary["metadata"]["ct_patch_starts_ijk"] = torch.from_numpy(patch_starts.copy())
+        primary["metadata"]["valid_match_count"] = int(union_valid.sum())
+        primary["metadata"]["first_patch_covered_count"] = covered_first
+        primary["metadata"]["additional_covered_count"] = additional
+        return primary

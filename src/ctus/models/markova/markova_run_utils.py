@@ -306,8 +306,15 @@ def compute_patch_matching_metrics(log_assignment, projected_voxels, valid_ct,
 
 
 def train_batch(batch, us_encoder, ct_encoder, matcher, criterion, device,
-                optimizer=None, scaler=None, use_amp=False):
+                optimizer=None, scaler=None, use_amp=False, max_us_cells=256):
     """Compute one complete end-to-end local Markova-style training step."""
+    if batch["inputs"]["ct"].ndim == 6:
+        return train_batch_multi_patch(
+            batch, us_encoder, ct_encoder, matcher, criterion, device,
+            optimizer=optimizer, scaler=scaler, use_amp=use_amp,
+            max_us_cells=max_us_cells,
+        )
+
     inputs = batch["inputs"]
     targets = batch["targets"]
     meta = batch["metadata"]
@@ -368,3 +375,160 @@ def train_batch(batch, us_encoder, ct_encoder, matcher, criterion, device,
     return {"loss": float(loss.detach().cpu()), **metrics,
             "valid_us": int(valid_us.sum()),
             "sink_cells": int((~valid_patch[valid_us]).sum())}
+
+
+def unique_ct_centres(centres_ijk: torch.Tensor):
+    """Indices of the first copy of each physical descriptor centre.
+
+    Overlapping patches can represent the same CT location twice. Retaining
+    only the first avoids teaching dual-softmax that duplicates are different
+    anatomical locations. Inputs are detached geometry, not network features.
+    """
+    if centres_ijk.ndim != 2 or centres_ijk.shape[-1] != 3:
+        raise ValueError("CT centres must have shape [N,3].")
+    _, unique_indices = np.unique(
+        centres_ijk.detach().cpu().numpy(), axis=0, return_index=True,
+    )
+    unique_indices.sort()
+    keep = torch.as_tensor(unique_indices, device=centres_ijk.device, dtype=torch.long)
+    return keep
+
+
+def train_batch_multi_patch(
+    batch, us_encoder, ct_encoder, matcher, criterion, device,
+    optimizer=None, scaler=None, use_amp=False, max_us_cells=256,
+):
+    """Supervise US->CT assignments against two CT patches simultaneously.
+
+    One US encoding is compared to the *union* of deduplicated CT descriptors.
+    CT centres and supervision targets are in full-volume CT voxel indices.
+    Up to max_us_cells are sampled to respect the dense matcher memory guard.
+    All reference geometry remains outside the model inputs.
+    """
+    from torch.utils.checkpoint import checkpoint
+    from .markova_spatial_loss import (
+        ct_descriptor_centres_ijk, multi_patch_spatial_loss,
+    )
+
+    if max_us_cells < 1:
+        raise ValueError("max_us_cells must be a positive integer")
+    inputs, targets, meta = batch["inputs"], batch["targets"], batch["metadata"]
+    us = inputs["us"].to(device, non_blocking=True)
+    ct = inputs["ct"].to(device, non_blocking=True)
+    if ct.ndim != 6 or us.shape[0] != 1 or ct.shape[0] != 1 or ct.shape[1] != 2:
+        raise ValueError("Two-patch training requires US [1,1,H,W] and CT [1,2,1,K,J,I].")
+
+    valid_us = targets["valid_us_cells"].reshape(-1).to(device)
+    valid_match = targets["valid_correspondences"].reshape(-1).to(device)
+    full_targets = targets["ct_volume_voxels_ijk"].reshape(-1, 3).to(device)
+    starts = meta["ct_patch_starts_ijk"].reshape(2, 3).to(device=device, dtype=torch.float32)
+    spacing = meta["ct_spacing_ijk_mm"].reshape(1, 3).to(device=device, dtype=torch.float32)
+    if not bool(valid_us.any()):
+        raise ValueError("No valid US cells to supervise.")
+    if optimizer is not None:
+        optimizer.zero_grad(set_to_none=True)
+
+    with torch.autocast(device_type="cuda", enabled=(use_amp and device.type == "cuda")):
+        us_features = us_encoder(us)
+        flattened_us = us_features.flatten(2).transpose(1, 2)
+        valid_positions = torch.where(valid_us)[0]
+        if valid_positions.numel() > max_us_cells:
+            # Fixed deterministic subset during validation, random during training.
+            if optimizer is None:
+                sample_path = meta["sample_path"]
+                sample_path = sample_path[0] if isinstance(sample_path, (tuple, list)) else sample_path
+                seed = int.from_bytes(
+                    hashlib.sha256(str(sample_path).encode("utf-8")).digest()[:8], "big"
+                ) % (2**63)
+                generator = torch.Generator(device="cpu").manual_seed(seed)
+                permutation = torch.randperm(len(valid_positions), generator=generator)
+            else:
+                permutation = torch.randperm(len(valid_positions))
+            positions = valid_positions[permutation[:max_us_cells].to(device)]
+        else:
+            positions = valid_positions
+
+        us_selected = flattened_us[:, positions, :]
+        ct_feature_groups, ct_centres = [], []
+        for patch_idx in range(2):
+            ct_patch = ct[:, patch_idx]
+            # Non-reentrant checkpointing trades compute for lower activation memory.
+            if optimizer is not None:
+                ct_features = checkpoint(ct_encoder, ct_patch, use_reentrant=False)
+            else:
+                ct_features = ct_encoder(ct_patch)
+            ct_feature_groups.append(ct_features.flatten(2).transpose(1, 2))
+            local_centres = ct_descriptor_centres_ijk(
+                tuple(ct_features.shape[-3:]),
+                stride=int(getattr(ct_encoder, "output_stride", 8)),
+                device=device, dtype=torch.float32,
+            )
+            ct_centres.append(local_centres + starts[patch_idx][None, :])
+
+        full_centres = torch.cat(ct_centres, dim=0)
+        keep = unique_ct_centres(full_centres)
+        full_centres = full_centres[keep]
+        full_features = torch.cat(ct_feature_groups, dim=1)[:, keep, :]
+
+        max_supported_us = matcher.max_dense_pairs // (full_features.shape[1] + 1) - 1
+        if max_supported_us < 1:
+            raise ValueError("Too many CT descriptors for the dense training matcher.")
+        if us_selected.shape[1] > max_supported_us:
+            positions = positions[:max_supported_us]
+            us_selected = flattened_us[:, positions, :]
+
+        log_a = matcher(us_selected, full_features)
+        ct_targets = full_targets[positions][None]
+        ct_valid = valid_match[positions][None]
+        if criterion.distance_unit != "mm":
+            raise ValueError("Multi-patch training currently requires distance_unit='mm'.")
+        loss = multi_patch_spatial_loss(
+            log_a, ct_targets, ct_valid, full_centres,
+            beta=criterion.beta,
+            ct_spacing_ijk_mm=spacing,
+        )
+
+    if not bool(torch.isfinite(loss).item()):
+        raise FloatingPointError("Multi-patch training loss became NaN/Inf.")
+
+    if optimizer is not None:
+        parameters = (list(us_encoder.parameters()) + list(ct_encoder.parameters())
+                      + list(matcher.parameters()))
+        if scaler is not None and scaler.is_enabled():
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(parameters, max_norm=1.0)
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(parameters, max_norm=1.0)
+            optimizer.step()
+
+    with torch.no_grad():
+        n_ct = full_centres.shape[0]
+        real_log, best_ct = log_a[:, :-1, :n_ct].max(dim=-1)
+        sink_log = log_a[:, :-1, n_ct]
+        predicts_real = real_log > sink_log
+        positives = ct_valid
+        negatives = ~ct_valid
+        predicted_centres = full_centres[best_ct]
+        errors = torch.linalg.vector_norm(
+            (predicted_centres - ct_targets) * spacing[:, None, :], dim=-1
+        )
+        positive_errors = errors[positives]
+        positive_rate = (float(predicts_real[positives].float().mean().cpu())
+                         if bool(positives.any()) else None)
+        sink_accuracy = (float((~predicts_real[negatives]).float().mean().cpu())
+                         if bool(negatives.any()) else None)
+
+    return {
+        "loss": float(loss.detach().cpu()),
+        "matched": int(positive_errors.numel()),
+        "median_mm": float(positive_errors.median().cpu()) if positive_errors.numel() else None,
+        "within_10mm": float((positive_errors <= 10).float().mean().cpu()) if positive_errors.numel() else None,
+        "positive_detection_rate": positive_rate,
+        "patch_sink_accuracy": sink_accuracy,
+        "valid_us": int(valid_us.sum()),
+        "sink_cells": int((~valid_match & valid_us).sum()),
+    }

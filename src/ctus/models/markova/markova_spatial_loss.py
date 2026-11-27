@@ -204,3 +204,82 @@ class MarkovaSpatialCorrespondenceLoss(nn.Module):
             raise ValueError("No supervised weights found.")
 
         return -torch.sum(weights * log_assignments) / normalizer
+
+
+def multi_patch_spatial_target_weights(
+    ct_target_volume_voxels_ijk: torch.Tensor,
+    valid_correspondences: torch.Tensor,
+    ct_descriptor_centres_volume_ijk: torch.Tensor,
+    *,
+    beta: float = 0.25,
+    ct_spacing_ijk_mm: torch.Tensor,
+) -> torch.Tensor:
+    """Physical-mm supervision for CT descriptors assembled across patches.
+
+    All CT centres and US reference targets use *full CT voxel indices* (i,j,k).
+    Thus patch starts, including overlap, are accounted for before computing
+    spatial distances. The unmatched sink is supervised only for US cells with
+    no corresponding point in either selected patch.
+    """
+    if not math.isfinite(beta) or beta <= 0:
+        raise ValueError("beta must be finite and positive")
+    target = ct_target_volume_voxels_ijk
+    centres = ct_descriptor_centres_volume_ijk
+    valid = valid_correspondences
+    if target.ndim != 3 or target.shape[-1] != 3:
+        raise ValueError("Target shape must be [B,N_US,3].")
+    if centres.ndim != 2 or centres.shape[-1] != 3:
+        raise ValueError("CT centres shape must be [N_CT,3].")
+    if valid.shape != target.shape[:2] or valid.dtype != torch.bool:
+        raise ValueError("Valid mask must be boolean [B,N_US].")
+    batch, n_us, _ = target.shape
+    n_ct = centres.shape[0]
+    if n_ct == 0:
+        raise ValueError("At least one CT descriptor must be provided.")
+    spacing = torch.as_tensor(ct_spacing_ijk_mm, dtype=target.dtype, device=target.device)
+    if spacing.shape == (3,):
+        spacing = spacing[None, :].expand(batch, -1)
+    if spacing.shape != (batch, 3) or not torch.isfinite(spacing).all() or not (spacing > 0).all():
+        raise ValueError("Spacing must be finite positive [B,3].")
+    if not torch.isfinite(target).all() or not torch.isfinite(centres).all():
+        raise ValueError("Targets and centres must contain finite values.")
+
+    distances = torch.linalg.vector_norm(
+        (target[:, :, None, :] - centres[None, None, :, :])
+        * spacing[:, None, None, :], dim=-1,
+    )
+    real_weights = torch.exp(-beta * distances) * valid[:, :, None]
+    weights = target.new_zeros((batch, n_us + 1, n_ct + 1))
+    weights[:, :n_us, :n_ct] = real_weights
+    weights[:, :n_us, n_ct] = (~valid).to(dtype=weights.dtype)
+    return weights
+
+
+def multi_patch_spatial_loss(
+    log_assignments: torch.Tensor,
+    ct_target_volume_voxels_ijk: torch.Tensor,
+    valid_correspondences: torch.Tensor,
+    ct_descriptor_centres_volume_ijk: torch.Tensor,
+    *,
+    beta: float = 0.25,
+    ct_spacing_ijk_mm: torch.Tensor,
+) -> torch.Tensor:
+    """Differentiable dual-softmax NLL on the union of the real CT patches."""
+    batch, n_us, _ = ct_target_volume_voxels_ijk.shape
+    n_ct = ct_descriptor_centres_volume_ijk.shape[0]
+    if tuple(log_assignments.shape) != (batch, n_us + 1, n_ct + 1):
+        raise ValueError("Multi-patch assignment matrix shape does not match targets.")
+    if log_assignments.device != ct_target_volume_voxels_ijk.device:
+        raise ValueError("Assignments and targets must share a device.")
+    with torch.no_grad():
+        weights = multi_patch_spatial_target_weights(
+            ct_target_volume_voxels_ijk.detach().to(dtype=log_assignments.dtype),
+            valid_correspondences.detach(),
+            ct_descriptor_centres_volume_ijk.detach().to(dtype=log_assignments.dtype),
+            beta=beta,
+            ct_spacing_ijk_mm=ct_spacing_ijk_mm,
+        )
+    normalizer = weights.sum()
+    if not bool((normalizer > 0).item()):
+        raise ValueError("No multi-patch supervised weights.")
+    return -(weights * log_assignments).sum() / normalizer

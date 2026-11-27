@@ -31,6 +31,7 @@ class GlobalMatchResult:
     confidence: torch.Tensor       # [N_US, K], exp(log_confidence)
     log_confidence: torch.Tensor   # [N_US, K]
     sink_confidence: torch.Tensor  # [N_US] US-to-sink assignment values
+    sink_log_confidence: torch.Tensor  # [N_US] log of US-to-sink assignment, avoids underflow
 
 
 def flatten_us_descriptors(descriptors: torch.Tensor) -> torch.Tensor:
@@ -233,6 +234,7 @@ class MarkovaDualSoftmaxMatcher(nn.Module):
             confidence=best_confidence.cpu(),
             log_confidence=best_log_confidence.cpu(),
             sink_confidence=sink_log_confidence.exp().cpu(),
+            sink_log_confidence=sink_log_confidence.cpu(),
         )
 
     @staticmethod
