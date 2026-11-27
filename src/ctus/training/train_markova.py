@@ -21,17 +21,17 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from ctus.native_registration.markova_encoders import (  # noqa: E402
+from ctus.models.markova.markova_encoders import (  # noqa: E402
     MarkovaUSDescriptorEncoder2D,
     MarkovaCTDescriptorEncoder3D,
 )
-from ctus.native_registration.markova_matching import MarkovaDualSoftmaxMatcher  # noqa: E402
-from ctus.native_registration.markova_spatial_loss import MarkovaSpatialCorrespondenceLoss  # noqa: E402
-from ctus.native_registration.paired_dataset import PairedRegistrationDataset  # noqa: E402
-from ctus.native_registration.markova_run_utils import (  # noqa: E402
+from ctus.models.markova.markova_matching import MarkovaDualSoftmaxMatcher  # noqa: E402
+from ctus.models.markova.markova_spatial_loss import MarkovaSpatialCorrespondenceLoss  # noqa: E402
+from ctus.data.paired_dataset import PairedRegistrationDataset  # noqa: E402
+from ctus.models.markova.markova_run_utils import (  # noqa: E402
     balanced_sample_limit, load_verified_splits, save_json, train_batch,
 )
 

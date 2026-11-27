@@ -6,10 +6,10 @@ from pathlib import Path
 import pytest
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ctus.native_registration.markova_matching import MarkovaDualSoftmaxMatcher
-from ctus.native_registration.markova_spatial_loss import (
+from ctus.models.markova.markova_matching import MarkovaDualSoftmaxMatcher
+from ctus.models.markova.markova_spatial_loss import (
     MarkovaSpatialCorrespondenceLoss,
     ct_descriptor_centres_ijk,
     patch_spatial_target_weights,

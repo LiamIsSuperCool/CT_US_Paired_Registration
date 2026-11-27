@@ -5,9 +5,14 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from ctus.native_registration.markova_matching import MarkovaDualSoftmaxMatcher
-from ctus.native_registration.markova_spatial_loss import MarkovaSpatialCorrespondenceLoss
-from ctus.native_registration.markova_run_utils import (
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from ctus.models.markova.markova_matching import MarkovaDualSoftmaxMatcher
+from ctus.models.markova.markova_spatial_loss import MarkovaSpatialCorrespondenceLoss
+from ctus.models.markova.markova_run_utils import (
     rigid_ransac, rotation_error_degrees, train_batch,
     us_descriptor_metric_points,
 )

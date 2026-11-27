@@ -22,19 +22,22 @@ from pathlib import Path
 import numpy as np
 import torch
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from ctus.native_registration.ct_sliding_window import (  # noqa: E402
+from ctus.evaluation.ct_sliding_window import (
     infer_ct_descriptor_volume, load_native_ct_volume,
 )
-from ctus.native_registration.markova_encoders import (  # noqa: E402
+
+from ctus.models.markova.markova_encoders import (
     MarkovaCTDescriptorEncoder3D, MarkovaUSDescriptorEncoder2D,
 )
-from ctus.native_registration.markova_matching import (  # noqa: E402
+
+from ctus.models.markova.markova_matching import (
     MarkovaDualSoftmaxMatcher, ct_flat_indices_to_kji,
 )
-from ctus.native_registration.markova_run_utils import (  # noqa: E402
+
+from ctus.models.markova.markova_run_utils import (
     load_verified_splits, numpy_apply_affine, rigid_ransac,
     rotation_error_degrees, save_json, select_evaluation_samples,
     summarize_numeric, us_descriptor_metric_points,
@@ -159,7 +162,7 @@ def estimate_pose_from_full_ct(us_input, image_shape_hw, spacing_mm,
 
 def reference_metrics(sample_path, trusted_root, predicted_pose):
     """Load labels ONLY after predicting; reference itself is approximate."""
-    from ctus.native_registration.pair import load_registration_pair
+    from ctus.data.pair import load_registration_pair
 
     pair = load_registration_pair(sample_path, trusted_root)
     reference = pair["reference_frame_to_ct_world"]

@@ -20,7 +20,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from ..ct_preprocessing import extract_ct_patch, generate_ct_patch_grid
+from ..preprocessing.ct_preprocessing import extract_ct_patch, generate_ct_patch_grid
 from .pair import load_registration_pair
 
 

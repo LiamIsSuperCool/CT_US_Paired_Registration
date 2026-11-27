@@ -1,4 +1,5 @@
-"""Read-only audit of patch-local versus full-volume geometric supervision.
+"""
+Read-only audit of patch-local versus full-volume geometric supervision.
 
 This invokes the existing PairedRegistrationDataset to obtain the same
 reference-projected US cell positions as training. Alternative candidate CT
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .markova_supervision_checks import audit_patch_geometry
+from ctus.models.markova.markova_supervision_checks import audit_patch_geometry
 
 
 def _describe(values) -> str:

@@ -447,7 +447,7 @@ def plot_extracted_us_slice(sample, landmarks, landmark_tolerance_mm=3.0, title=
     pixel_landmarks = nib.affines.apply_affine(world_to_pixel, landmarks)
 
     # The third coordinate is perpendicular distance from the sampling plane, measured in millimetres.
-    nearby = np.abs(pixel_landmarks[:, 2] <= landmark_tolerance_mm)
+    nearby = np.abs(pixel_landmarks[:, 2]) <= landmark_tolerance_mm
 
     # Check whether each landmark lies within the finite boundaries of the extracted image.
     within_image = (

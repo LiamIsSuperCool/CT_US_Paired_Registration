@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ctus.native_registration.markova_matching import (
+from ctus.models.markova.markova_matching import (
     MarkovaDualSoftmaxMatcher,
     ct_flat_indices_to_kji,
     flatten_ct_descriptors,

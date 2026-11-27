@@ -17,7 +17,7 @@ import torch
 
 def load_verified_splits(generated_root: Path, split_file: Path):
     """Read fixed patient splits; reject changed manifests or patient leakage."""
-    from .paired_dataset import read_generated_manifest
+    from ...data.paired_dataset import read_generated_manifest
 
     generated_root = Path(generated_root)
     split_file = Path(split_file)

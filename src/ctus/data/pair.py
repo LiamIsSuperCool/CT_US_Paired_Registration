@@ -9,8 +9,8 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 
-from ..landmarks import load_landmarks
-from ..registration import estimate_landmark_transform
+from ..registration.landmarks import load_landmarks
+from ..registration.registration import estimate_landmark_transform 
 
 # Seven TRUSTED landmarks: index 0 is renal pelvis; 1..6 are surface landmarks.
 SURFACE_INDICES = (1, 2, 3, 4, 5, 6)

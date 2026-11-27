@@ -18,7 +18,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from ..ct_preprocessing import normalize_ct_intensity
+from ..preprocessing.ct_preprocessing import normalize_ct_intensity
 
 
 DEFAULT_ROI_KJI = (96, 96, 96)

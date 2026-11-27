@@ -7,9 +7,9 @@ import sys
 
 from collections import Counter
 from importlib.metadata import version
-from .images import load_nifti
+from ..data.images import load_nifti
 from pathlib import Path
-from .landmarks import load_landmarks
+from ..registration.landmarks import load_landmarks
 from scipy.ndimage import map_coordinates
 
 def plane_from_landmarks(landmarks, landmark_indices = (2,3,4), method="three_points"):
@@ -1052,7 +1052,7 @@ def generate_us_slice_dataset(
         f"Kidney pairs: {len(pairs)}\n\n"
         f"Generated slices: {len(records)}\n\n"
         "## Generated settings:\n\n"
-        "'''json\n"
+        "```json\n"
         + json.dumps(settings, indent=2)
         + "\n```\n\n"
         f"Generator source SHA-256: `{generator_hash}`\n\n"

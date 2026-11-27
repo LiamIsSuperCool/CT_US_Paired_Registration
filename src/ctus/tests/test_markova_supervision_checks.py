@@ -7,15 +7,15 @@ import numpy as np
 import pytest
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ctus.native_registration.markova_supervision_checks import (
+from ctus.models.markova.markova_supervision_checks import (
     audit_patch_geometry,
     partition_us_masks,
     prepare_patch_supervision,
 )
-from ctus.native_registration.markova_matching import MarkovaDualSoftmaxMatcher
-from ctus.native_registration.markova_spatial_loss import MarkovaSpatialCorrespondenceLoss
+from ctus.models.markova.markova_matching import MarkovaDualSoftmaxMatcher
+from ctus.models.markova.markova_spatial_loss import MarkovaSpatialCorrespondenceLoss
 
 
 def _tiny_data():
@@ -165,7 +165,7 @@ def test_geometry_rejects_missing_selected_patch():
 
 
 def test_read_only_dataset_audit_writes_reports(tmp_path):
-    from ctus.native_registration.audit_markova_supervision import (
+    from ctus.audit.audit_markova_supervision import (
         audit_training_dataset_supervision,
     )
 

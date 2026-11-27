@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from ctus.native_registration.markova_encoders import (
+from ctus.models.markova.markova_encoders import (
     MarkovaCTDescriptorEncoder3D,
     MarkovaUSDescriptorEncoder2D,
 )
