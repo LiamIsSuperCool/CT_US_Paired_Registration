@@ -1,0 +1,344 @@
+"""Full-volume, pose-free inference and held-out evaluation for Markova CT/US.
+
+Examples from the repository root (Windows):
+  .\\.venv\\Scripts\\python.exe scripts\\evaluate_markova.py --split val
+  .\\.venv\\Scripts\\python.exe scripts\\evaluate_markova.py --split val --samples-per-kidney 0
+
+No landmark, reference pose, or kidney mask is used to produce predictions.
+Reference annotations are loaded ONLY AFTER predictions for scoring.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import gc
+import json
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+import torch
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "src"))
+
+from ctus.native_registration.ct_sliding_window import (  # noqa: E402
+    infer_ct_descriptor_volume, load_native_ct_volume,
+)
+from ctus.native_registration.markova_encoders import (  # noqa: E402
+    MarkovaCTDescriptorEncoder3D, MarkovaUSDescriptorEncoder2D,
+)
+from ctus.native_registration.markova_matching import (  # noqa: E402
+    MarkovaDualSoftmaxMatcher, ct_flat_indices_to_kji,
+)
+from ctus.native_registration.markova_run_utils import (  # noqa: E402
+    load_verified_splits, numpy_apply_affine, rigid_ransac,
+    rotation_error_degrees, save_json, select_evaluation_samples,
+    summarize_numeric, us_descriptor_metric_points,
+)
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path,
+                        default=Path("outputs/native_registration/markova_baseline_v1/best.pt"))
+    parser.add_argument("--split", choices=("val", "test", "train"), default="val")
+    parser.add_argument("--samples-per-kidney", type=int, default=1,
+                        help="1 = quick evaluation, 0 = ALL held-out images")
+    parser.add_argument("--max-correspondences", type=int, default=192)
+    parser.add_argument("--chunk-size", type=int, default=2048)
+    parser.add_argument("--ransac-iterations", type=int, default=2500)
+    parser.add_argument("--ransac-threshold-mm", type=float, default=10.0)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--skip-reference-metrics", action="store_true",
+                        help="Only output predictions, without opening annotations")
+    parser.add_argument("--output", type=Path, default=None)
+    return parser.parse_args()
+
+
+def load_models(checkpoint_path, device, expected_manifest_sha):
+    saved = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+
+    if saved.get("manifest_sha256") != expected_manifest_sha:
+        raise ValueError("Checkpoint was trained using a different manifest.")
+
+    models = (MarkovaUSDescriptorEncoder2D().to(device).eval(),
+              MarkovaCTDescriptorEncoder3D().to(device).eval(),
+              MarkovaDualSoftmaxMatcher().to(device).eval())
+
+    for model, name in zip(models, ("us_encoder", "ct_encoder", "matcher")):
+        model.load_state_dict(saved[name])
+
+    return models, int(saved["epoch"])
+
+
+def load_blind_us(sample_path):
+    """Read only image, spacing. No masks, transforms or landmark labels."""
+    with np.load(sample_path, allow_pickle=False) as file:
+        image = np.asarray(file["image"], dtype=np.float32)
+        spacing = float(np.asarray(file["pixel_spacing_mm"]).item())
+        kidney = str(np.asarray(file["kidney_id"]).item())
+
+    if image.ndim != 2 or not np.isfinite(image).all():
+        raise ValueError(f"Invalid ultrasound image: {sample_path}")
+
+    us_input = torch.from_numpy(np.ascontiguousarray(image / 255.0))[None, None]
+    return us_input, image.shape, spacing, kidney
+
+
+def estimate_pose_from_full_ct(us_input, image_shape_hw, spacing_mm,
+                               ct_descriptor_result, models, device, args):
+    """Blind descriptor matching and RANSAC, with no reference pose inputs."""
+    us_model, _, matcher = models
+    with torch.inference_mode():
+        us_features = us_model(us_input.to(device))
+
+    descriptors = ct_descriptor_result["ct_descriptors"]
+    valid = ct_descriptor_result["valid_descriptor_centres_kji"].flatten()
+    valid_flat_indices = torch.nonzero(valid, as_tuple=False).flatten()
+    ct_features = descriptors.flatten(2).transpose(1, 2)[:, valid, :].contiguous()
+
+    matches = matcher.match_full_ct_chunked(
+        us_features, ct_features, chunk_size=args.chunk_size,
+        topk=1, device=device,
+    )
+
+    us_count = int(us_features.shape[-2] * us_features.shape[-1])
+    source_mm = us_descriptor_metric_points(
+        us_features.shape[-2:], image_shape_hw, spacing_mm, stride=8
+    )
+    assert len(source_mm) == us_count
+
+    local_ct_index = matches.ct_indices[:, 0]
+    global_ct_index = valid_flat_indices[local_ct_index]
+    dk, dj, di = ct_descriptor_result["descriptor_shape_kji"]
+    matched_kji = ct_flat_indices_to_kji(global_ct_index, height=dj, width=di)
+    ct_grid_ijk = matched_kji[:, [2, 1, 0]].numpy().astype(np.float64)
+    target_world = numpy_apply_affine(
+        ct_descriptor_result["ct_descriptor_to_world"], ct_grid_ijk,
+    )
+
+    confidence = matches.confidence[:, 0].numpy()
+    log_confidence = matches.log_confidence[:, 0].numpy()
+    sink_confidence = matches.sink_confidence.numpy()
+    # Rank in log space to avoid confidence underflow for very large CT grids.
+    order = np.argsort(-log_confidence, kind="stable")
+
+    # Each CT descriptor contributes at most one 2D-to-3D candidate.
+    chosen = []
+    seen_ct = set()
+
+    for index in order:
+        ct_id = int(global_ct_index[index])
+        if ct_id in seen_ct:
+            continue
+        chosen.append(int(index))
+        seen_ct.add(ct_id)
+        if len(chosen) >= args.max_correspondences:
+            break
+
+    chosen = np.asarray(chosen, dtype=np.int64)
+    ransac = rigid_ransac(
+        source_mm[chosen], target_world[chosen],
+        seed=args.seed, iterations=args.ransac_iterations,
+        inlier_threshold_mm=args.ransac_threshold_mm,
+    )
+
+    return {
+        "ransac": ransac,
+        "candidate_matches": int(len(chosen)),
+        "unique_ct_descriptor_matches": int(len(np.unique(global_ct_index.numpy()))),
+        "fraction_top1_above_sink": float(np.mean(confidence > sink_confidence)),
+        "median_top1_confidence": float(np.median(confidence)),
+        "ct_descriptor_locations": int(ct_features.shape[1]),
+    }
+
+
+def reference_metrics(sample_path, trusted_root, predicted_pose):
+    """Load labels ONLY after predicting; reference itself is approximate."""
+    from ctus.native_registration.pair import load_registration_pair
+
+    pair = load_registration_pair(sample_path, trusted_root)
+    reference = pair["reference_frame_to_ct_world"]
+    result = {
+        "reference_surface_rms_mm": float(pair["reference_surface_rms_mm"]),
+        "reference_pelvis_tre_mm": float(pair["reference_pelvis_tre_mm"]),
+    }
+
+    if predicted_pose is None:
+        result.update({"rotation_error_deg": None,
+                       "center_error_mm": None,
+                       "pelvis_tre_mm": None,
+                       "surface_mean_tre_mm": None,
+                       "success_10deg_10mm": False})
+        return result
+
+    result["rotation_error_deg"] = rotation_error_degrees(predicted_pose, reference)
+    result["center_error_mm"] = float(np.linalg.norm(predicted_pose[:3, 3] - reference[:3, 3]))
+    result["success_10deg_10mm"] = bool(
+        result["rotation_error_deg"] < 10.0 and result["center_error_mm"] < 10.0
+    )
+
+    # Score predicted physical pose against TRUSTED landmarks. The renal pelvis
+    # at index zero was held out from fitting the six-surface landmark reference.
+    original_us_landmarks = pair["us_landmarks_qc_only"]
+    frame_landmarks = numpy_apply_affine(
+        np.linalg.inv(pair["frame_to_us_world"]), original_us_landmarks
+    )
+    predicted_world = numpy_apply_affine(predicted_pose, frame_landmarks)
+    errors = np.linalg.norm(predicted_world - pair["ct_landmarks_qc_only"], axis=1)
+    result["pelvis_tre_mm"] = float(errors[0])
+    result["surface_mean_tre_mm"] = float(errors[1:].mean())
+
+    return result
+
+
+def main():
+    args = arguments()
+    torch.set_num_threads(min(8, torch.get_num_threads()))
+
+    if args.samples_per_kidney < 0 or args.max_correspondences < 6:
+        raise ValueError("Invalid evaluation sample or correspondence count.")
+
+    generated_root = PROJECT_ROOT / "Data" / "Generated_US_2D"
+    trusted_root = PROJECT_ROOT / "Data" / "TRUSTED"
+    split_file = PROJECT_ROOT / "outputs" / "native_registration" / "patient_splits_seed42.json"
+    splits, manifest_sha = load_verified_splits(generated_root, split_file)
+    records = select_evaluation_samples(splits[args.split], args.samples_per_kidney)
+
+    checkpoint_path = (args.checkpoint if args.checkpoint.is_absolute()
+                       else PROJECT_ROOT / args.checkpoint)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    models, epoch = load_models(checkpoint_path, device, manifest_sha)
+
+    output = (args.output if args.output is not None
+              else Path("outputs/native_registration/markova_baseline_v1") /
+                   f"evaluation_{args.split}")
+    output = output if output.is_absolute() else PROJECT_ROOT / output
+    output.mkdir(parents=True, exist_ok=True)
+
+    by_patient = defaultdict(list)
+    for record in records:
+        by_patient[record["patient_id"]].append(record)
+
+    print(f"Checkpoint epoch {epoch} | split={args.split} | "
+          f"patients={len(by_patient)} | US frames={len(records)} | device={device}", flush=True)
+
+    rows = []
+    jsonl_path = output / "predictions.jsonl"
+    initial_time = time.monotonic()
+
+    with jsonl_path.open("w", encoding="utf-8") as json_handle:
+        for patient_index, (patient, patient_records) in enumerate(sorted(by_patient.items()), 1):
+            ct_path = trusted_root / "CT_DATA" / "CT_images" / f"{patient}_imgCT.nii.gz"
+            native_ct = load_native_ct_volume(ct_path)
+            ct_output = infer_ct_descriptor_volume(
+                ct_tensor_cpu=native_ct["ct"],
+                ct_affine_ijk_to_world=native_ct["ct_affine_ijk_to_world"],
+                model=models[1], roi_size_kji=(96, 96, 96), overlap=0.25,
+                descriptor_stride=8, sw_batch_size=1,
+                sw_device=device, progress=False,
+            )
+            del native_ct
+            gc.collect()
+
+            print(f"CT {patient_index}/{len(by_patient)} patient {patient}: "
+                  f"{tuple(ct_output['ct_descriptors'].shape)} | "
+                  f"US frames={len(patient_records)}", flush=True)
+
+            for record in patient_records:
+                sample_path = generated_root / record["sample_path"]
+                us_input, image_shape, us_spacing, kidney = load_blind_us(sample_path)
+                if kidney != record["kidney_id"]:
+                    raise ValueError("Manifest and US NPZ kidney IDs disagree.")
+
+                blind = estimate_pose_from_full_ct(
+                    us_input, image_shape, us_spacing, ct_output, models,
+                    device, args,
+                )
+                pose = blind["ransac"]["pose"]
+
+                row = {
+                    "sample_path": record["sample_path"],
+                    "patient_id": patient,
+                    "kidney_id": kidney,
+                    "split": args.split,
+                    "pose_success": bool(blind["ransac"]["success"]),
+                    "failure_reason": blind["ransac"]["reason"],
+                    "ransac_inliers": int(blind["ransac"]["inliers"]),
+                    "ransac_inlier_rmse_mm": blind["ransac"]["inlier_rmse_mm"],
+                    "candidate_matches": blind["candidate_matches"],
+                    "unique_ct_descriptor_matches": blind["unique_ct_descriptor_matches"],
+                    "fraction_top1_above_sink": blind["fraction_top1_above_sink"],
+                    "median_top1_confidence": blind["median_top1_confidence"],
+                    "ct_descriptor_locations": blind["ct_descriptor_locations"],
+                }
+
+                if not args.skip_reference_metrics:
+                    row.update(reference_metrics(sample_path, trusted_root, pose))
+
+                rows.append(row)
+                prediction_record = {
+                    **row,
+                    "predicted_frame_to_ct_world": pose.tolist() if pose is not None else None,
+                }
+                json_handle.write(json.dumps(prediction_record, allow_nan=False) + "\n")
+                json_handle.flush()
+
+                print(f"  {record['sample_path']}: "
+                      f"{'POSE' if row['pose_success'] else 'FAIL'} "
+                      f"inliers={row['ransac_inliers']} "
+                      f"pelvis_TRE={row.get('pelvis_tre_mm')} ", flush=True)
+
+            del ct_output
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
+    if not rows:
+        raise RuntimeError("No registration results were generated.")
+
+    csv_path = output / "per_sample.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    successful = [row for row in rows if row["pose_success"]]
+    summary = {
+        "checkpoint": str(checkpoint_path), "checkpoint_epoch": epoch,
+        "split": args.split, "samples_per_kidney": args.samples_per_kidney,
+        "samples_evaluated": len(rows),
+        "patients_evaluated": len(by_patient),
+        "pose_success_count": len(successful),
+        "pose_success_rate": len(successful) / len(rows),
+        "runtime_seconds": round(time.monotonic() - initial_time, 2),
+        "reference_metrics_available": not args.skip_reference_metrics,
+        "notes": [
+            "Reference poses derive from six landmarks and are approximate.",
+            "Pelvis landmark is held out from reference fitting.",
+            "Failures count as failures, not zero-error registrations.",
+            "Global inference uses no masks, landmarks, or reference pose.",
+        ],
+    }
+
+    if not args.skip_reference_metrics:
+        summary["success_10deg_10mm_rate_all_samples"] = (
+            sum(bool(row["success_10deg_10mm"]) for row in rows) / len(rows)
+        )
+        for name in ("rotation_error_deg", "center_error_mm", "pelvis_tre_mm",
+                     "surface_mean_tre_mm", "ransac_inliers"):
+            summary[name] = summarize_numeric(row.get(name) for row in successful)
+
+    save_json(output / "summary.json", summary)
+    print("\nEVALUATION COMPLETE")
+    print(json.dumps(summary, indent=2))
+    print(f"Per-sample metrics: {csv_path}")
+    print(f"Predicted poses: {jsonl_path}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,262 @@
+"""Train the first Markova-style 2D-US / 3D-CT descriptor registration baseline.
+
+Run from repository root on Windows:
+  .\\.venv\\Scripts\\python.exe scripts\\train_markova.py --epochs 8
+
+This trains on reference-selected native CT PATCHES. Full CT processing and
+RANSAC are handled by the separate evaluation script. No test patients are
+used to choose a checkpoint.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import random
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "src"))
+
+from ctus.native_registration.markova_encoders import (  # noqa: E402
+    MarkovaUSDescriptorEncoder2D,
+    MarkovaCTDescriptorEncoder3D,
+)
+from ctus.native_registration.markova_matching import MarkovaDualSoftmaxMatcher  # noqa: E402
+from ctus.native_registration.markova_spatial_loss import MarkovaSpatialCorrespondenceLoss  # noqa: E402
+from ctus.native_registration.paired_dataset import PairedRegistrationDataset  # noqa: E402
+from ctus.native_registration.markova_run_utils import (  # noqa: E402
+    balanced_sample_limit, load_verified_splits, save_json, train_batch,
+)
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--weight-decay", type=float, default=1e-5)
+    parser.add_argument("--beta", type=float, default=0.25, help="Spatial loss decay, inverse mm")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max-train-samples", type=int, default=0,
+                        help="0 = all 820 training samples")
+    parser.add_argument("--max-val-samples", type=int, default=0,
+                        help="0 = all 180 validation samples")
+    parser.add_argument("--num-workers", type=int, default=0,
+                        help="Use 0 on Windows initially")
+    parser.add_argument("--log-every", type=int, default=25)
+    parser.add_argument("--save-every-steps", type=int, default=100)
+    parser.add_argument("--amp", action="store_true", help="Optional CUDA mixed precision")
+    parser.add_argument("--resume", type=Path, default=None,
+                        help="Resume from a previous latest.pt (epoch boundary recommended)")
+    parser.add_argument("--output", type=Path,
+                        default=Path("outputs/native_registration/markova_baseline_v1"))
+    return parser.parse_args()
+
+
+def write_checkpoint(path, epoch, step, best_val_loss, models, optimizer,
+                     arguments_dict, manifest_hash):
+    checkpoint = {
+        "epoch": int(epoch),
+        "global_step": int(step),
+        "best_val_loss": float(best_val_loss),
+        "us_encoder": models[0].state_dict(),
+        "ct_encoder": models[1].state_dict(),
+        "matcher": models[2].state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "train_args": arguments_dict,
+        "manifest_sha256": manifest_hash,
+    }
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    torch.save(checkpoint, temporary)
+    temporary.replace(path)
+
+
+def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
+              epoch, total_epochs, log_every, save_every, recovery_callback):
+    training = optimizer is not None
+    for model in models:
+        model.train(training)
+
+    result = {"loss": [], "median_mm": [], "within_10mm": [],
+              "positive_detection_rate": [], "patch_sink_accuracy": []}
+    total_matches = 0
+    running_start = time.monotonic()
+
+    for index, batch in enumerate(loader, start=1):
+        context = torch.enable_grad() if training else torch.inference_mode()
+        with context:
+            metrics = train_batch(
+                batch, models[0], models[1], models[2], criterion, device,
+                optimizer=optimizer, scaler=scaler, use_amp=amp,
+            )
+
+        for key in result:
+            if metrics[key] is not None:
+                result[key].append(metrics[key])
+
+        total_matches += metrics["matched"]
+
+        if training and save_every > 0 and index % save_every == 0:
+            recovery_callback()
+
+        if log_every > 0 and (index % log_every == 0 or index == len(loader)):
+            label = "train" if training else "val"
+            print(
+                f"Epoch {epoch}/{total_epochs} {label} {index}/{len(loader)} | "
+                f"loss={np.mean(result['loss']):.4f} | "
+                f"matched={total_matches} | "
+                f"elapsed={time.monotonic() - running_start:.1f}s",
+                flush=True,
+            )
+
+    return {"loss": float(np.mean(result["loss"])),
+            "median_match_error_mm": float(np.median(result["median_mm"])) if result["median_mm"] else None,
+            "positive_within_10mm": float(np.mean(result["within_10mm"])) if result["within_10mm"] else None,
+            "positive_detection_rate": float(np.mean(result["positive_detection_rate"])) if result["positive_detection_rate"] else None,
+            "patch_sink_accuracy": float(np.mean(result["patch_sink_accuracy"])) if result["patch_sink_accuracy"] else None,
+            "matches": total_matches}
+
+
+def main():
+    args = arguments()
+    torch.set_num_threads(min(8, torch.get_num_threads()))
+
+    if args.epochs < 1 or args.lr <= 0 or args.num_workers < 0:
+        raise ValueError("Check epochs, learning rate and num_workers.")
+
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.seed)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    output = args.output if args.output.is_absolute() else PROJECT_ROOT / args.output
+    output.mkdir(parents=True, exist_ok=True)
+
+    generated_root = PROJECT_ROOT / "Data" / "Generated_US_2D"
+    trusted_root = PROJECT_ROOT / "Data" / "TRUSTED"
+    split_file = PROJECT_ROOT / "outputs" / "native_registration" / "patient_splits_seed42.json"
+    splits, manifest_hash = load_verified_splits(generated_root, split_file)
+
+    train_rows = balanced_sample_limit(splits["train"], args.max_train_samples, args.seed)
+    val_rows = balanced_sample_limit(splits["val"], args.max_val_samples, args.seed)
+    train_data = PairedRegistrationDataset(train_rows, generated_root, trusted_root)
+    val_data = PairedRegistrationDataset(val_rows, generated_root, trusted_root)
+
+    train_loader = DataLoader(train_data, batch_size=1, shuffle=True,
+                              num_workers=args.num_workers, pin_memory=(device.type == "cuda"))
+    val_loader = DataLoader(val_data, batch_size=1, shuffle=False,
+                            num_workers=args.num_workers, pin_memory=(device.type == "cuda"))
+
+    models = (MarkovaUSDescriptorEncoder2D().to(device),
+              MarkovaCTDescriptorEncoder3D().to(device),
+              MarkovaDualSoftmaxMatcher().to(device))
+    criterion = MarkovaSpatialCorrespondenceLoss(beta=args.beta, distance_unit="mm")
+    optimizer = torch.optim.AdamW(
+        [parameter for model in models for parameter in model.parameters()],
+        lr=args.lr, weight_decay=args.weight_decay,
+    )
+    scaler = torch.amp.GradScaler("cuda", enabled=(args.amp and device.type == "cuda"))
+
+    start_epoch = 1
+    global_step = 0
+    best_val_loss = float("inf")
+
+    if args.resume is not None:
+        resume_file = args.resume if args.resume.is_absolute() else PROJECT_ROOT / args.resume
+        checkpoint = torch.load(resume_file, map_location="cpu", weights_only=True)
+        if checkpoint.get("manifest_sha256") != manifest_hash:
+            raise ValueError("Checkpoint dataset checksum does not match current manifest.")
+        for model, key in zip(models, ("us_encoder", "ct_encoder", "matcher")):
+            model.load_state_dict(checkpoint[key])
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        start_epoch = int(checkpoint["epoch"]) + 1
+        global_step = int(checkpoint.get("global_step", 0))
+        best_val_loss = float(checkpoint["best_val_loss"])
+        print(f"Resumed after epoch {start_epoch - 1}")
+
+    config = vars(args).copy()
+    config = {key: str(value) if isinstance(value, Path) else value
+              for key, value in config.items()}
+    save_json(output / "run_config.json", {
+        "command_arguments": config,
+        "manifest_sha256": manifest_hash,
+        "device": str(device),
+        "train_samples": len(train_rows), "val_samples": len(val_rows),
+        "train_patients": len({r["patient_id"] for r in train_rows}),
+        "val_patients": len({r["patient_id"] for r in val_rows}),
+        "note": "Patch-local, reference-supervised training. Test patients never used.",
+    })
+
+    print(f"Device: {device} | train={len(train_rows)} | val={len(val_rows)} | epochs={args.epochs}", flush=True)
+    metrics_file = output / "training_history.csv"
+
+    if start_epoch > args.epochs:
+        print("Checkpoint already reached the requested number of epochs.")
+        return
+
+    for epoch in range(start_epoch, args.epochs + 1):
+        current_epoch = epoch
+
+        def save_recovery():
+            write_checkpoint(output / "recovery.pt", current_epoch - 1,
+                             global_step, best_val_loss, models, optimizer,
+                             config, manifest_hash)
+
+        train_stats = run_epoch(
+            train_loader, models, criterion, device, optimizer, scaler, args.amp,
+            epoch, args.epochs, args.log_every, args.save_every_steps, save_recovery,
+        )
+        global_step += len(train_loader)
+        val_stats = run_epoch(
+            val_loader, models, criterion, device, None, None, False,
+            epoch, args.epochs, args.log_every, 0, lambda: None,
+        )
+
+        row = {
+            "epoch": epoch,
+            "train_loss": train_stats["loss"],
+            "val_loss": val_stats["loss"],
+            "train_median_match_error_mm": train_stats["median_match_error_mm"],
+            "val_median_match_error_mm": val_stats["median_match_error_mm"],
+            "train_positive_within_10mm": train_stats["positive_within_10mm"],
+            "val_positive_within_10mm": val_stats["positive_within_10mm"],
+            "train_positive_detection_rate": train_stats["positive_detection_rate"],
+            "val_positive_detection_rate": val_stats["positive_detection_rate"],
+            "train_patch_sink_accuracy": train_stats["patch_sink_accuracy"],
+            "val_patch_sink_accuracy": val_stats["patch_sink_accuracy"],
+        }
+        first_write = not metrics_file.is_file()
+        with metrics_file.open("a", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(row))
+            if first_write:
+                writer.writeheader()
+            writer.writerow(row)
+
+        if val_stats["loss"] < best_val_loss:
+            best_val_loss = val_stats["loss"]
+            write_checkpoint(output / "best.pt", epoch, global_step, best_val_loss,
+                             models, optimizer, config, manifest_hash)
+
+        write_checkpoint(output / "latest.pt", epoch, global_step, best_val_loss,
+                         models, optimizer, config, manifest_hash)
+
+        print(f"EPOCH {epoch}: train loss={train_stats['loss']:.4f} | "
+              f"val loss={val_stats['loss']:.4f} | "
+              f"val 10mm positive recall={val_stats['positive_within_10mm']:.3f} | "
+              f"best val loss={best_val_loss:.4f}", flush=True)
+
+    print(f"Training complete. Best checkpoint: {output / 'best.pt'}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
