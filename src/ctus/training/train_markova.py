@@ -1,7 +1,7 @@
 """Train the first Markova-style 2D-US / 3D-CT descriptor registration baseline.
 
 Run from repository root on Windows:
-  .\\.venv\\Scripts\\python.exe scripts\\train_markova.py --epochs 8
+  .\\.venv\\Scripts\\python.exe src\\ctus\\training\\train_markova.py --epochs 8
 
 This trains on reference-selected native CT PATCHES. Full CT processing and
 RANSAC are handled by the separate evaluation script. No test patients are
@@ -31,6 +31,7 @@ from ctus.models.markova.markova_encoders import (  # noqa: E402
 from ctus.models.markova.markova_matching import MarkovaDualSoftmaxMatcher  # noqa: E402
 from ctus.models.markova.markova_spatial_loss import MarkovaSpatialCorrespondenceLoss  # noqa: E402
 from ctus.data.paired_dataset import PairedRegistrationDataset, MultiPatchRegistrationDataset  # noqa: E402
+from ctus.data.global_negative_dataset import FullVolumeNegativeRegistrationDataset  # noqa: E402
 from ctus.models.markova.markova_run_utils import (  # noqa: E402
     balanced_sample_limit, load_verified_splits, save_json, train_batch,
 )
@@ -41,6 +42,19 @@ def arguments():
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--ct-patches", type=int, choices=(1, 2), default=1,
                         help="1=original baseline, 2=greedy two-patch training")
+    parser.add_argument("--global-negatives", action="store_true",
+                        help="Experiment 3: 2 positive CT patches plus 1 full-volume-sampled negative crop")
+    parser.add_argument("--negative-patch-size", type=int, default=64,
+                        help="Cubic negative CT crop size, multiple of 16")
+    parser.add_argument("--negative-exclusion-mm", type=float, default=25.0,
+                        help="Reference exclusion margin around every valid US cell")
+    parser.add_argument("--negative-sampling", choices=("random", "mixed"), default="mixed",
+                        help="Mixed uses random and physically near-but-safe CT negatives")
+    parser.add_argument("--max-negative-ct-cells", type=int, default=256,
+                        help="Maximum descriptors selected from the negative CT crop")
+    parser.add_argument("--contrastive-weight", type=float, default=0.2)
+    parser.add_argument("--contrastive-temperature", type=float, default=0.1)
+    parser.add_argument("--positive-radius-mm", type=float, default=10.0)
     parser.add_argument("--max-us-cells", type=int, default=256,
                         help="Max US descriptors in each two-patch loss step")
     parser.add_argument("--lr", type=float, default=1e-4)
@@ -85,12 +99,14 @@ def write_checkpoint(path, epoch, step, best_val_loss, models, optimizer,
 
 
 def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
-              epoch, total_epochs, log_every, save_every, recovery_callback, max_us_cells):
+              epoch, total_epochs, log_every, save_every, recovery_callback, max_us_cells,
+              max_negative_ct_cells, contrastive_weight, contrastive_temperature,
+              negative_exclusion_mm, positive_radius_mm):
     training = optimizer is not None
     for model in models:
         model.train(training)
 
-    result = {"loss": [], "median_mm": [], "within_10mm": [],
+    result = {"loss": [], "spatial_loss": [], "contrastive_loss": [], "contrastive_anchors": [], "median_mm": [], "within_10mm": [],
               "positive_detection_rate": [], "patch_sink_accuracy": []}
     total_matches = 0
     running_start = time.monotonic()
@@ -102,10 +118,15 @@ def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
                 batch, models[0], models[1], models[2], criterion, device,
                 optimizer=optimizer, scaler=scaler, use_amp=amp,
                 max_us_cells=max_us_cells,
+                max_negative_ct_cells=max_negative_ct_cells,
+                contrastive_weight=contrastive_weight,
+                contrastive_temperature=contrastive_temperature,
+                negative_exclusion_mm=negative_exclusion_mm,
+                positive_radius_mm=positive_radius_mm,
             )
 
         for key in result:
-            if metrics[key] is not None:
+            if metrics.get(key) is not None:
                 result[key].append(metrics[key])
 
         total_matches += metrics["matched"]
@@ -124,6 +145,9 @@ def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
             )
 
     return {"loss": float(np.mean(result["loss"])),
+            "spatial_loss": float(np.mean(result["spatial_loss"])) if result["spatial_loss"] else None,
+            "contrastive_loss": float(np.mean(result["contrastive_loss"])) if result["contrastive_loss"] else None,
+            "contrastive_anchors_mean": float(np.mean(result["contrastive_anchors"])) if result["contrastive_anchors"] else None,
             "median_match_error_mm": float(np.median(result["median_mm"])) if result["median_mm"] else None,
             "positive_within_10mm": float(np.mean(result["within_10mm"])) if result["within_10mm"] else None,
             "positive_detection_rate": float(np.mean(result["positive_detection_rate"])) if result["positive_detection_rate"] else None,
@@ -137,6 +161,16 @@ def main():
 
     if args.epochs < 1 or args.lr <= 0 or args.num_workers < 0 or args.max_us_cells < 1:
         raise ValueError("Check epochs, learning rate and num_workers.")
+    if args.global_negatives:
+        if args.ct_patches != 2:
+            raise ValueError("Global negative training requires --ct-patches 2")
+        if args.negative_patch_size < 16 or args.negative_patch_size % 16:
+            raise ValueError("--negative-patch-size must be divisible by 16")
+        if not (args.max_negative_ct_cells > 0 and args.contrastive_weight >= 0 and
+                np.isfinite(args.contrastive_weight) and 0 < args.contrastive_temperature <= 1 and
+                np.isfinite(args.negative_exclusion_mm) and
+                args.negative_exclusion_mm > args.positive_radius_mm > 0):
+            raise ValueError("Invalid contrastive temperature, weights, sampling limits or margins")
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -146,9 +180,12 @@ def main():
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     output = args.output if args.output.is_absolute() else PROJECT_ROOT / args.output
-    protected_baseline = PROJECT_ROOT / "outputs" / "native_registration" / "markova_baseline_v1"
-    if output.resolve() == protected_baseline.resolve():
-        raise ValueError("Refusing to write training outputs into the baseline directory.")
+    protected = [
+        PROJECT_ROOT / "outputs" / "native_registration" / name
+        for name in ("markova_baseline_v1", "markova_two_patch_v1")
+    ]
+    if output.resolve() in [p.resolve() for p in protected]:
+        raise ValueError("Refusing to overwrite a completed baseline or two-patch run.")
     if args.resume is None and output.exists() and any(output.iterdir()):
         raise FileExistsError(f"Output folder is not empty: {output}. Choose a new run name.")
     if args.resume is not None and Path(args.resume).name != "latest.pt":
@@ -162,10 +199,23 @@ def main():
 
     train_rows = balanced_sample_limit(splits["train"], args.max_train_samples, args.seed)
     val_rows = balanced_sample_limit(splits["val"], args.max_val_samples, args.seed)
-    dataset_class = (MultiPatchRegistrationDataset if args.ct_patches == 2
-                     else PairedRegistrationDataset)
-    train_data = dataset_class(train_rows, generated_root, trusted_root)
-    val_data = dataset_class(val_rows, generated_root, trusted_root)
+    if args.global_negatives:
+        common = dict(
+            negative_patch_shape=(args.negative_patch_size,) * 3,
+            exclusion_margin_mm=args.negative_exclusion_mm,
+            negative_sampling=args.negative_sampling,
+        )
+        train_data = FullVolumeNegativeRegistrationDataset(
+            train_rows, generated_root, trusted_root, random_negatives=True, **common,
+        )
+        val_data = FullVolumeNegativeRegistrationDataset(
+            val_rows, generated_root, trusted_root, random_negatives=False, **common,
+        )
+    else:
+        dataset_class = (MultiPatchRegistrationDataset if args.ct_patches == 2
+                         else PairedRegistrationDataset)
+        train_data = dataset_class(train_rows, generated_root, trusted_root)
+        val_data = dataset_class(val_rows, generated_root, trusted_root)
 
     train_loader = DataLoader(train_data, batch_size=1, shuffle=True,
                               num_workers=args.num_workers, pin_memory=(device.type == "cuda"))
@@ -189,7 +239,16 @@ def main():
     if args.resume is not None:
         resume_file = args.resume if args.resume.is_absolute() else PROJECT_ROOT / args.resume
         checkpoint = torch.load(resume_file, map_location="cpu", weights_only=True)
-        if checkpoint.get("train_args", {}).get("ct_patches", 1) != args.ct_patches:
+        stored_args = checkpoint.get("train_args", {})
+        if stored_args.get("global_negatives", False) != args.global_negatives:
+            raise ValueError("Cannot resume checkpoint with a different negative-sampling objective")
+        if args.global_negatives:
+            for key in ("negative_patch_size", "negative_exclusion_mm", "negative_sampling",
+                        "max_negative_ct_cells", "contrastive_weight",
+                        "contrastive_temperature", "positive_radius_mm"):
+                if stored_args.get(key) != getattr(args, key):
+                    raise ValueError(f"Cannot resume: {key} differs from saved experiment")
+        if stored_args.get("ct_patches", 1) != args.ct_patches:
             raise ValueError("Checkpoint CT patch count differs from requested training mode.")
         if args.ct_patches == 2 and checkpoint.get("train_args", {}).get("max_us_cells") != args.max_us_cells:
             raise ValueError("Checkpoint max-us-cells differs from requested setting.")
@@ -217,7 +276,10 @@ def main():
         "val_patients": len({r["patient_id"] for r in val_rows}),
         "ct_patches": args.ct_patches,
         "max_us_cells": args.max_us_cells if args.ct_patches == 2 else None,
-        "note": "Reference-supervised local CT training; full CT used only for blind evaluation. No reflection. Test patients excluded.",
+        "global_negative_sampling": args.global_negatives,
+        "negative_exclusion_mm": args.negative_exclusion_mm if args.global_negatives else None,
+        "contrastive_weight": args.contrastive_weight if args.global_negatives else None,
+        "note": "2 positive patches plus one CT negative crop sampled across the entire real CT when enabled; no full-volume backpropagation, no reflection, no test patients.",
     })
 
     print(f"Device: {device} | train={len(train_rows)} | val={len(val_rows)} | epochs={args.epochs}", flush=True)
@@ -238,18 +300,28 @@ def main():
 
         train_stats = run_epoch(
             train_loader, models, criterion, device, optimizer, scaler, args.amp,
-            epoch, args.epochs, args.log_every, args.save_every_steps, save_recovery, args.max_us_cells,
+            epoch, args.epochs, args.log_every, args.save_every_steps, save_recovery,
+            args.max_us_cells, args.max_negative_ct_cells, args.contrastive_weight,
+            args.contrastive_temperature, args.negative_exclusion_mm, args.positive_radius_mm,
         )
         global_step += len(train_loader)
         val_stats = run_epoch(
             val_loader, models, criterion, device, None, None, False,
-            epoch, args.epochs, args.log_every, 0, lambda: None, args.max_us_cells,
+            epoch, args.epochs, args.log_every, 0, lambda: None,
+            args.max_us_cells, args.max_negative_ct_cells, args.contrastive_weight,
+            args.contrastive_temperature, args.negative_exclusion_mm, args.positive_radius_mm,
         )
 
         row = {
             "epoch": epoch,
             "train_loss": train_stats["loss"],
             "val_loss": val_stats["loss"],
+            "train_spatial_loss": train_stats["spatial_loss"],
+            "val_spatial_loss": val_stats["spatial_loss"],
+            "train_contrastive_loss": train_stats["contrastive_loss"],
+            "val_contrastive_loss": val_stats["contrastive_loss"],
+            "train_contrastive_anchors_mean": train_stats["contrastive_anchors_mean"],
+            "val_contrastive_anchors_mean": val_stats["contrastive_anchors_mean"],
             "train_median_match_error_mm": train_stats["median_match_error_mm"],
             "val_median_match_error_mm": val_stats["median_match_error_mm"],
             "train_positive_within_10mm": train_stats["positive_within_10mm"],

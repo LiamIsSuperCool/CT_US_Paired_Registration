@@ -306,13 +306,21 @@ def compute_patch_matching_metrics(log_assignment, projected_voxels, valid_ct,
 
 
 def train_batch(batch, us_encoder, ct_encoder, matcher, criterion, device,
-                optimizer=None, scaler=None, use_amp=False, max_us_cells=256):
+                optimizer=None, scaler=None, use_amp=False, max_us_cells=256,
+                max_negative_ct_cells=256, contrastive_weight=0.2,
+                contrastive_temperature=0.1, negative_exclusion_mm=25.0,
+                positive_radius_mm=10.0):
     """Compute one complete end-to-end local Markova-style training step."""
     if batch["inputs"]["ct"].ndim == 6:
         return train_batch_multi_patch(
             batch, us_encoder, ct_encoder, matcher, criterion, device,
             optimizer=optimizer, scaler=scaler, use_amp=use_amp,
             max_us_cells=max_us_cells,
+            max_negative_ct_cells=max_negative_ct_cells,
+            contrastive_weight=contrastive_weight,
+            contrastive_temperature=contrastive_temperature,
+            negative_exclusion_mm=negative_exclusion_mm,
+            positive_radius_mm=positive_radius_mm,
         )
 
     inputs = batch["inputs"]
@@ -397,6 +405,9 @@ def unique_ct_centres(centres_ijk: torch.Tensor):
 def train_batch_multi_patch(
     batch, us_encoder, ct_encoder, matcher, criterion, device,
     optimizer=None, scaler=None, use_amp=False, max_us_cells=256,
+    max_negative_ct_cells=256, contrastive_weight=0.2,
+    contrastive_temperature=0.1, negative_exclusion_mm=25.0,
+    positive_radius_mm=10.0,
 ):
     """Supervise US->CT assignments against two CT patches simultaneously.
 
@@ -410,8 +421,8 @@ def train_batch_multi_patch(
         ct_descriptor_centres_ijk, multi_patch_spatial_loss,
     )
 
-    if max_us_cells < 1:
-        raise ValueError("max_us_cells must be a positive integer")
+    if max_us_cells < 1 or max_negative_ct_cells < 1:
+        raise ValueError("Descriptor sampling limits must be positive integers")
     inputs, targets, meta = batch["inputs"], batch["targets"], batch["metadata"]
     us = inputs["us"].to(device, non_blocking=True)
     ct = inputs["ct"].to(device, non_blocking=True)
@@ -428,18 +439,22 @@ def train_batch_multi_patch(
     if optimizer is not None:
         optimizer.zero_grad(set_to_none=True)
 
+    use_global_negatives = "ct_negative" in inputs
+    if use_global_negatives and (contrastive_weight < 0 or not np.isfinite(contrastive_weight)):
+        raise ValueError("contrastive_weight must be nonnegative and finite")
+
     with torch.autocast(device_type="cuda", enabled=(use_amp and device.type == "cuda")):
         us_features = us_encoder(us)
         flattened_us = us_features.flatten(2).transpose(1, 2)
         valid_positions = torch.where(valid_us)[0]
+        sample_path = meta["sample_path"]
+        sample_path = sample_path[0] if isinstance(sample_path, (tuple, list)) else sample_path
+        seed = int.from_bytes(
+            hashlib.sha256(str(sample_path).encode("utf-8")).digest()[:8], "big"
+        ) % (2**63)
         if valid_positions.numel() > max_us_cells:
             # Fixed deterministic subset during validation, random during training.
             if optimizer is None:
-                sample_path = meta["sample_path"]
-                sample_path = sample_path[0] if isinstance(sample_path, (tuple, list)) else sample_path
-                seed = int.from_bytes(
-                    hashlib.sha256(str(sample_path).encode("utf-8")).digest()[:8], "big"
-                ) % (2**63)
                 generator = torch.Generator(device="cpu").manual_seed(seed)
                 permutation = torch.randperm(len(valid_positions), generator=generator)
             else:
@@ -465,10 +480,52 @@ def train_batch_multi_patch(
             )
             ct_centres.append(local_centres + starts[patch_idx][None, :])
 
-        full_centres = torch.cat(ct_centres, dim=0)
-        keep = unique_ct_centres(full_centres)
-        full_centres = full_centres[keep]
-        full_features = torch.cat(ct_feature_groups, dim=1)[:, keep, :]
+        positive_centres = torch.cat(ct_centres, dim=0)
+        keep = unique_ct_centres(positive_centres)
+        positive_centres = positive_centres[keep]
+        positive_features = torch.cat(ct_feature_groups, dim=1)[:, keep, :]
+
+        if use_global_negatives:
+            from .markova_contrastive_loss import global_ct_negative_contrastive_loss
+
+            neg_patch = inputs["ct_negative"].to(device, non_blocking=True)
+            if neg_patch.ndim != 5 or neg_patch.shape[0] != 1:
+                raise ValueError("Negative crop must have shape [1,1,K,J,I]")
+            if optimizer is not None:
+                neg_out = checkpoint(ct_encoder, neg_patch, use_reentrant=False)
+            else:
+                neg_out = ct_encoder(neg_patch)
+            neg_features = neg_out.flatten(2).transpose(1, 2)
+            neg_centres = ct_descriptor_centres_ijk(
+                tuple(neg_out.shape[-3:]),
+                stride=int(getattr(ct_encoder, "output_stride", 8)),
+                device=device, dtype=torch.float32,
+            ) + meta["ct_negative_start_ijk"].reshape(1, 3).to(device=device, dtype=torch.float32)
+            # Fixed validation sampling; stochastic training sampling.
+            if neg_features.shape[1] > max_negative_ct_cells:
+                if optimizer is None:
+                    generator = torch.Generator(device="cpu").manual_seed(seed)
+                    selection = torch.randperm(neg_features.shape[1], generator=generator)
+                else:
+                    selection = torch.randperm(neg_features.shape[1])
+                selection = selection[:max_negative_ct_cells].to(device)
+                neg_features = neg_features[:, selection]
+                neg_centres = neg_centres[selection]
+            # A negative crop may geometrically overlap a positive patch.
+            # Remove exact duplicate physical descriptor centres across both
+            # sets, retaining the positive copy to avoid duplicate candidates.
+            together = torch.cat((positive_centres, neg_centres), dim=0)
+            unique = unique_ct_centres(together)
+            keep_neg = unique[unique >= len(positive_centres)] - len(positive_centres)
+            if keep_neg.numel() == 0:
+                raise ValueError("Negative crop has no distinct CT descriptor centres")
+            neg_features = neg_features[:, keep_neg]
+            neg_centres = neg_centres[keep_neg]
+            full_features = torch.cat((positive_features, neg_features), dim=1)
+            full_centres = torch.cat((positive_centres, neg_centres), dim=0)
+        else:
+            full_features = positive_features
+            full_centres = positive_centres
 
         max_supported_us = matcher.max_dense_pairs // (full_features.shape[1] + 1) - 1
         if max_supported_us < 1:
@@ -482,11 +539,36 @@ def train_batch_multi_patch(
         ct_valid = valid_match[positions][None]
         if criterion.distance_unit != "mm":
             raise ValueError("Multi-patch training currently requires distance_unit='mm'.")
-        loss = multi_patch_spatial_loss(
+        spatial_loss = multi_patch_spatial_loss(
             log_a, ct_targets, ct_valid, full_centres,
-            beta=criterion.beta,
-            ct_spacing_ijk_mm=spacing,
+            beta=criterion.beta, ct_spacing_ijk_mm=spacing,
         )
+        loss = spatial_loss
+        contrastive_loss = None
+        contrastive_anchors = 0
+        if use_global_negatives:
+            # Use ALL valid projected US positions to verify global negatives,
+            # even though the matcher samples only up to max_us_cells.
+            all_reference_targets = full_targets[valid_us]
+            all_reference_mask = torch.ones((1, len(all_reference_targets)), dtype=torch.bool, device=device)
+            from .markova_contrastive_loss import global_ct_negative_contrastive_loss
+            # Also check every valid reference target against this crop, not
+            # only the chosen anchor descriptors.
+            with torch.no_grad():
+                global_dists = torch.cdist(
+                    all_reference_targets[None].float() * spacing[:, None, :],
+                    neg_centres[None].float() * spacing[:, None, :],
+                )
+                if bool((global_dists < negative_exclusion_mm - 1e-4).any()):
+                    raise ValueError("Global negative crop too close to a valid US reference target")
+            contrastive_loss, contrastive_anchors = global_ct_negative_contrastive_loss(
+                us_selected, positive_features, neg_features,
+                ct_targets, positive_centres, neg_centres, ct_valid, spacing,
+                positive_radius_mm=positive_radius_mm,
+                negative_exclusion_mm=negative_exclusion_mm,
+                temperature=contrastive_temperature,
+            )
+            loss = spatial_loss + contrastive_weight * contrastive_loss
 
     if not bool(torch.isfinite(loss).item()):
         raise FloatingPointError("Multi-patch training loss became NaN/Inf.")
@@ -524,6 +606,9 @@ def train_batch_multi_patch(
 
     return {
         "loss": float(loss.detach().cpu()),
+        "spatial_loss": float(spatial_loss.detach().cpu()),
+        "contrastive_loss": float(contrastive_loss.detach().cpu()) if contrastive_loss is not None else None,
+        "contrastive_anchors": contrastive_anchors,
         "matched": int(positive_errors.numel()),
         "median_mm": float(positive_errors.median().cpu()) if positive_errors.numel() else None,
         "within_10mm": float((positive_errors <= 10).float().mean().cpu()) if positive_errors.numel() else None,
