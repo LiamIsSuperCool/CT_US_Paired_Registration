@@ -60,6 +60,12 @@ def arguments():
                         help="none = baseline; sink = require real match to beat unmatched sink")
     parser.add_argument("--min-log-margin", type=float, default=0.0,
                         help="Minimum log(real match) minus log(sink) for sink filtering")
+    parser.add_argument("--match-topk", type=int, choices=(1, 5, 10), default=1,
+                        help="1 = unchanged baseline; 5/10 = geometric multi-candidate RANSAC")
+    parser.add_argument("--topk-triangle-tolerance-mm", type=float, default=20.0,
+                        help="Pairwise distance tolerance when forming rigid top-k hypotheses")
+    parser.add_argument("--topk-hypotheses-per-triple", type=int, default=3,
+                        help="Maximum feasible candidate triples evaluated for each US triple")
     parser.add_argument("--write-correspondences", action="store_true",
                         help="Save selected matches, geometrical reference error, and RANSAC residuals")
     return parser.parse_args()
@@ -107,9 +113,10 @@ def estimate_pose_from_full_ct(us_input, image_shape_hw, spacing_mm,
     valid_flat_indices = torch.nonzero(valid, as_tuple=False).flatten()
     ct_features = descriptors.flatten(2).transpose(1, 2)[:, valid, :].contiguous()
 
+    match_topk = int(args.match_topk)
     matches = matcher.match_full_ct_chunked(
         us_features, ct_features, chunk_size=args.chunk_size,
-        topk=1, device=device,
+        topk=match_topk, device=device,
     )
 
     us_count = int(us_features.shape[-2] * us_features.shape[-1])
@@ -153,15 +160,62 @@ def estimate_pose_from_full_ct(us_input, image_shape_hw, spacing_mm,
             break
 
     chosen = np.asarray(chosen, dtype=np.int64)
-    ransac = rigid_ransac(
-        source_mm[chosen], target_world[chosen],
-        seed=args.seed, iterations=args.ransac_iterations,
-        inlier_threshold_mm=args.ransac_threshold_mm,
-    )
+    selected_ct_global = global_ct_index[chosen].numpy()
+    selected_ct_world = target_world[chosen].copy()
+    selected_log_scores = log_confidence[chosen].copy()
+    selected_ranks = np.zeros(len(chosen), dtype=np.int64)
+    unique_inlier_mask = None
+    hypotheses_evaluated = None
+
+    if match_topk == 1:
+        # Preserve Experiment 4's original top-1 RANSAC path exactly.
+        ransac = rigid_ransac(
+            source_mm[chosen], selected_ct_world,
+            seed=args.seed, iterations=args.ransac_iterations,
+            inlier_threshold_mm=args.ransac_threshold_mm,
+        )
+    else:
+        from ctus.evaluation.geometry_topk import grouped_topk_ransac
+
+        # Convert every top-k CT descriptor index into the same physical CT
+        # world-coordinate system used by the original top-1 evaluator.
+        all_ct_flat = valid_flat_indices[matches.ct_indices[chosen]]
+        all_kji = ct_flat_indices_to_kji(
+            all_ct_flat.reshape(-1), height=dj, width=di,
+        )
+        candidate_grid_ijk = all_kji[:, [2, 1, 0]].numpy().astype(np.float64)
+        all_ct_world = numpy_apply_affine(
+            ct_descriptor_result["ct_descriptor_to_world"], candidate_grid_ijk,
+        ).reshape(len(chosen), match_topk, 3)
+        all_ct_ids = all_ct_flat.numpy()
+        all_scores = matches.log_confidence[chosen].numpy()
+
+        ransac = grouped_topk_ransac(
+            source_mm[chosen], all_ct_world, all_ct_ids, all_scores,
+            seed=args.seed, iterations=args.ransac_iterations,
+            inlier_threshold_mm=args.ransac_threshold_mm,
+            triangle_tolerance_mm=args.topk_triangle_tolerance_mm,
+            max_hypotheses_per_triple=args.topk_hypotheses_per_triple,
+        )
+        # For diagnostics, select each US cell's geometrically closest CT
+        # candidate under the blind predicted pose. Unsuccessful fits retain
+        # top1 candidates so downstream reports can still be produced.
+        hypotheses_evaluated = int(ransac["hypotheses_evaluated"])
+        if ransac["success"]:
+            selected_ranks = ransac["candidate_ranks"]
+            unique_inlier_mask = ransac["inlier_mask"]
+        selected_ct_global = all_ct_ids[np.arange(len(chosen)), selected_ranks]
+        selected_ct_world = all_ct_world[np.arange(len(chosen)), selected_ranks]
+        selected_log_scores = all_scores[np.arange(len(chosen)), selected_ranks]
 
     return {
         "ransac": ransac,
         "candidate_matches": int(len(chosen)),
+        "match_topk": match_topk,
+        "geometric_hypotheses_evaluated": hypotheses_evaluated,
+        "mean_candidate_rank_used": (
+            float(np.mean(selected_ranks + 1)) if len(chosen) and ransac["success"] else None
+        ),
         "unique_ct_descriptor_matches": int(len(np.unique(global_ct_index.numpy()))),
         "fraction_top1_above_sink": float(np.mean(log_margin > 0)),
         "median_top1_confidence": float(np.median(confidence)),
@@ -169,12 +223,14 @@ def estimate_pose_from_full_ct(us_input, image_shape_hw, spacing_mm,
         "top1_eligible_count": int(eligible.sum()),
         "selected_matches": {
             "us_flat_indices": chosen.copy(),
-            "ct_flat_indices": global_ct_index[chosen].numpy(),
+            "ct_flat_indices": selected_ct_global,
             "us_metric_points_mm": source_mm[chosen].copy(),
-            "ct_world_points_mm": target_world[chosen].copy(),
-            "log_match_score": log_confidence[chosen].copy(),
+            "ct_world_points_mm": selected_ct_world,
+            "log_match_score": selected_log_scores,
+            "candidate_rank": selected_ranks + 1,
+            "unique_ransac_inlier_mask": unique_inlier_mask,
             "log_sink_score": sink_log_confidence[chosen].copy(),
-            "log_margin": log_margin[chosen].copy(),
+            "log_margin": selected_log_scores - sink_log_confidence[chosen],
         },
     }
 
@@ -249,9 +305,12 @@ def selected_match_diagnostics(record, selected_matches, pose, inlier_threshold_
             "log_match_score": float(selected_matches["log_match_score"][i]),
             "log_sink_score": float(selected_matches["log_sink_score"][i]),
             "log_margin": float(selected_matches["log_margin"][i]),
+            "candidate_rank": int(selected_matches["candidate_rank"][i]),
             "reference_match_error_mm": error,
             "ransac_residual_mm": residual,
-            "ransac_inlier": residual is not None and residual <= inlier_threshold_mm,
+            "ransac_inlier": (bool(selected_matches["unique_ransac_inlier_mask"][i])
+                               if selected_matches["unique_ransac_inlier_mask"] is not None
+                               else (residual is not None and residual <= inlier_threshold_mm)),
         })
     return rows
 
@@ -263,6 +322,8 @@ def main():
         raise ValueError("Invalid evaluation sample or correspondence count.")
     if not np.isfinite(args.min_log_margin):
         raise ValueError("--min-log-margin must be finite.")
+    if args.ransac_iterations < 1 or args.topk_hypotheses_per_triple < 1 or args.topk_triangle_tolerance_mm < 0:
+        raise ValueError("Invalid top-k geometry settings.")
 
     generated_root = PROJECT_ROOT / "Data" / "Generated_US_2D"
     trusted_root = PROJECT_ROOT / "Data" / "TRUSTED"
@@ -339,6 +400,9 @@ def main():
                     "ransac_inliers": int(blind["ransac"]["inliers"]),
                     "ransac_inlier_rmse_mm": blind["ransac"]["inlier_rmse_mm"],
                     "candidate_matches": blind["candidate_matches"],
+                    "match_topk": blind["match_topk"],
+                    "geometric_hypotheses_evaluated": blind["geometric_hypotheses_evaluated"],
+                    "mean_candidate_rank_used": blind["mean_candidate_rank_used"],
                     "unique_ct_descriptor_matches": blind["unique_ct_descriptor_matches"],
                     "fraction_top1_above_sink": blind["fraction_top1_above_sink"],
                     "median_top1_confidence": blind["median_top1_confidence"],
@@ -394,7 +458,7 @@ def main():
             "sample_path", "patient_id", "kidney_id", "us_flat_index",
             "ct_flat_index", "us_local_x_mm", "us_local_y_mm",
             "ct_world_x_mm", "ct_world_y_mm", "ct_world_z_mm",
-            "log_match_score", "log_sink_score", "log_margin",
+            "log_match_score", "log_sink_score", "log_margin", "candidate_rank",
             "reference_match_error_mm", "ransac_residual_mm", "ransac_inlier",
         ]
         with correspondences_path.open("w", newline="", encoding="utf-8") as handle:
@@ -408,6 +472,9 @@ def main():
         "split": args.split, "samples_per_kidney": args.samples_per_kidney,
         "filter_mode": args.filter_mode, "min_log_margin": args.min_log_margin,
         "max_correspondences": args.max_correspondences,
+        "match_topk": args.match_topk,
+        "topk_triangle_tolerance_mm": args.topk_triangle_tolerance_mm if args.match_topk > 1 else None,
+        "topk_hypotheses_per_triple": args.topk_hypotheses_per_triple if args.match_topk > 1 else None,
         "samples_evaluated": len(rows),
         "patients_evaluated": len(by_patient),
         "pose_success_count": len(successful),

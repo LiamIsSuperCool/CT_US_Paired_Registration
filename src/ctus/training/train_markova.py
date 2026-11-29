@@ -32,6 +32,7 @@ from ctus.models.markova.markova_matching import MarkovaDualSoftmaxMatcher  # no
 from ctus.models.markova.markova_spatial_loss import MarkovaSpatialCorrespondenceLoss  # noqa: E402
 from ctus.data.paired_dataset import PairedRegistrationDataset, MultiPatchRegistrationDataset  # noqa: E402
 from ctus.data.global_negative_dataset import FullVolumeNegativeRegistrationDataset  # noqa: E402
+from ctus.data.hard_negative_dataset import HardNegativeRegistrationDataset  # noqa: E402
 from ctus.models.markova.markova_run_utils import (  # noqa: E402
     balanced_sample_limit, load_verified_splits, save_json, train_batch,
 )
@@ -44,6 +45,12 @@ def arguments():
                         help="1=original baseline, 2=greedy two-patch training")
     parser.add_argument("--global-negatives", action="store_true",
                         help="Experiment 3: 2 positive CT patches plus 1 full-volume-sampled negative crop")
+    parser.add_argument("--hard-negatives", action="store_true",
+                        help="Experiment 4: choose one of several safe CT negatives using current descriptors")
+    parser.add_argument("--hard-negative-candidates", type=int, default=3,
+                        help="Number of safe full-CT crops ranked per training sample (2-8)")
+    parser.add_argument("--hard-negative-fraction", type=float, default=0.75,
+                        help="Chance of choosing the hardest crop; otherwise choose a random candidate")
     parser.add_argument("--negative-patch-size", type=int, default=64,
                         help="Cubic negative CT crop size, multiple of 16")
     parser.add_argument("--negative-exclusion-mm", type=float, default=25.0,
@@ -101,12 +108,14 @@ def write_checkpoint(path, epoch, step, best_val_loss, models, optimizer,
 def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
               epoch, total_epochs, log_every, save_every, recovery_callback, max_us_cells,
               max_negative_ct_cells, contrastive_weight, contrastive_temperature,
-              negative_exclusion_mm, positive_radius_mm):
+              negative_exclusion_mm, positive_radius_mm, hard_negative_fraction=0.75):
     training = optimizer is not None
     for model in models:
         model.train(training)
 
-    result = {"loss": [], "spatial_loss": [], "contrastive_loss": [], "contrastive_anchors": [], "median_mm": [], "within_10mm": [],
+    result = {"loss": [], "spatial_loss": [], "contrastive_loss": [], "contrastive_anchors": [],
+              "hard_negative_score": [], "hard_negative_best_score": [], "hard_negative_selected": [],
+              "median_mm": [], "within_10mm": [],
               "positive_detection_rate": [], "patch_sink_accuracy": []}
     total_matches = 0
     running_start = time.monotonic()
@@ -123,6 +132,7 @@ def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
                 contrastive_temperature=contrastive_temperature,
                 negative_exclusion_mm=negative_exclusion_mm,
                 positive_radius_mm=positive_radius_mm,
+                hard_negative_fraction=hard_negative_fraction,
             )
 
         for key in result:
@@ -148,6 +158,9 @@ def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
             "spatial_loss": float(np.mean(result["spatial_loss"])) if result["spatial_loss"] else None,
             "contrastive_loss": float(np.mean(result["contrastive_loss"])) if result["contrastive_loss"] else None,
             "contrastive_anchors_mean": float(np.mean(result["contrastive_anchors"])) if result["contrastive_anchors"] else None,
+            "hard_negative_score_mean": float(np.mean(result["hard_negative_score"])) if result["hard_negative_score"] else None,
+            "hard_negative_best_score_mean": float(np.mean(result["hard_negative_best_score"])) if result["hard_negative_best_score"] else None,
+            "hard_negative_selected_rate": float(np.mean(result["hard_negative_selected"])) if result["hard_negative_selected"] else None,
             "median_match_error_mm": float(np.median(result["median_mm"])) if result["median_mm"] else None,
             "positive_within_10mm": float(np.mean(result["within_10mm"])) if result["within_10mm"] else None,
             "positive_detection_rate": float(np.mean(result["positive_detection_rate"])) if result["positive_detection_rate"] else None,
@@ -161,6 +174,13 @@ def main():
 
     if args.epochs < 1 or args.lr <= 0 or args.num_workers < 0 or args.max_us_cells < 1:
         raise ValueError("Check epochs, learning rate and num_workers.")
+    if args.hard_negatives:
+        if not args.global_negatives:
+            raise ValueError("--hard-negatives requires --global-negatives")
+        if not (2 <= args.hard_negative_candidates <= 8):
+            raise ValueError("--hard-negative-candidates must be 2..8")
+        if not (np.isfinite(args.hard_negative_fraction) and 0.0 <= args.hard_negative_fraction <= 1.0):
+            raise ValueError("--hard-negative-fraction must be in [0,1]")
     if args.global_negatives:
         if args.ct_patches != 2:
             raise ValueError("Global negative training requires --ct-patches 2")
@@ -205,9 +225,18 @@ def main():
             exclusion_margin_mm=args.negative_exclusion_mm,
             negative_sampling=args.negative_sampling,
         )
-        train_data = FullVolumeNegativeRegistrationDataset(
-            train_rows, generated_root, trusted_root, random_negatives=True, **common,
-        )
+        if args.hard_negatives:
+            train_data = HardNegativeRegistrationDataset(
+                train_rows, generated_root, trusted_root, random_negatives=True,
+                candidate_count=args.hard_negative_candidates, **common,
+            )
+        else:
+            train_data = FullVolumeNegativeRegistrationDataset(
+                train_rows, generated_root, trusted_root, random_negatives=True, **common,
+            )
+        # Match Experiment 3 validation: one deterministic negative crop,
+        # never mined using current validation descriptors. This also makes
+        # the across-epoch validation loss comparable to the prior experiment.
         val_data = FullVolumeNegativeRegistrationDataset(
             val_rows, generated_root, trusted_root, random_negatives=False, **common,
         )
@@ -240,6 +269,12 @@ def main():
         resume_file = args.resume if args.resume.is_absolute() else PROJECT_ROOT / args.resume
         checkpoint = torch.load(resume_file, map_location="cpu", weights_only=True)
         stored_args = checkpoint.get("train_args", {})
+        if stored_args.get("hard_negatives", False) != args.hard_negatives:
+            raise ValueError("Cannot resume with different hard-negative mining settings")
+        if args.hard_negatives:
+            for key in ("hard_negative_candidates", "hard_negative_fraction"):
+                if stored_args.get(key) != getattr(args, key):
+                    raise ValueError(f"Cannot resume: {key} differs from saved experiment")
         if stored_args.get("global_negatives", False) != args.global_negatives:
             raise ValueError("Cannot resume checkpoint with a different negative-sampling objective")
         if args.global_negatives:
@@ -277,9 +312,12 @@ def main():
         "ct_patches": args.ct_patches,
         "max_us_cells": args.max_us_cells if args.ct_patches == 2 else None,
         "global_negative_sampling": args.global_negatives,
+        "hard_negative_mining": args.hard_negatives,
+        "hard_negative_candidates": args.hard_negative_candidates if args.hard_negatives else None,
+        "hard_negative_fraction": args.hard_negative_fraction if args.hard_negatives else None,
         "negative_exclusion_mm": args.negative_exclusion_mm if args.global_negatives else None,
         "contrastive_weight": args.contrastive_weight if args.global_negatives else None,
-        "note": "2 positive patches plus one CT negative crop sampled across the entire real CT when enabled; no full-volume backpropagation, no reflection, no test patients.",
+        "note": "Two positive CT patches and safe real CT negatives; Exp4 feature-similarity ranking is organ-agnostic. No reflection, no full-volume backpropagation, no test patients.",
     })
 
     print(f"Device: {device} | train={len(train_rows)} | val={len(val_rows)} | epochs={args.epochs}", flush=True)
@@ -303,6 +341,7 @@ def main():
             epoch, args.epochs, args.log_every, args.save_every_steps, save_recovery,
             args.max_us_cells, args.max_negative_ct_cells, args.contrastive_weight,
             args.contrastive_temperature, args.negative_exclusion_mm, args.positive_radius_mm,
+            args.hard_negative_fraction,
         )
         global_step += len(train_loader)
         val_stats = run_epoch(
@@ -310,6 +349,7 @@ def main():
             epoch, args.epochs, args.log_every, 0, lambda: None,
             args.max_us_cells, args.max_negative_ct_cells, args.contrastive_weight,
             args.contrastive_temperature, args.negative_exclusion_mm, args.positive_radius_mm,
+            args.hard_negative_fraction,
         )
 
         row = {
@@ -322,6 +362,9 @@ def main():
             "val_contrastive_loss": val_stats["contrastive_loss"],
             "train_contrastive_anchors_mean": train_stats["contrastive_anchors_mean"],
             "val_contrastive_anchors_mean": val_stats["contrastive_anchors_mean"],
+            "train_hard_negative_score_mean": train_stats["hard_negative_score_mean"],
+            "train_hard_negative_best_score_mean": train_stats["hard_negative_best_score_mean"],
+            "train_hard_negative_selected_rate": train_stats["hard_negative_selected_rate"],
             "train_median_match_error_mm": train_stats["median_match_error_mm"],
             "val_median_match_error_mm": val_stats["median_match_error_mm"],
             "train_positive_within_10mm": train_stats["positive_within_10mm"],

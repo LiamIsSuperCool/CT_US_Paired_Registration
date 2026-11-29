@@ -309,7 +309,7 @@ def train_batch(batch, us_encoder, ct_encoder, matcher, criterion, device,
                 optimizer=None, scaler=None, use_amp=False, max_us_cells=256,
                 max_negative_ct_cells=256, contrastive_weight=0.2,
                 contrastive_temperature=0.1, negative_exclusion_mm=25.0,
-                positive_radius_mm=10.0):
+                positive_radius_mm=10.0, hard_negative_fraction=0.75):
     """Compute one complete end-to-end local Markova-style training step."""
     if batch["inputs"]["ct"].ndim == 6:
         return train_batch_multi_patch(
@@ -321,6 +321,7 @@ def train_batch(batch, us_encoder, ct_encoder, matcher, criterion, device,
             contrastive_temperature=contrastive_temperature,
             negative_exclusion_mm=negative_exclusion_mm,
             positive_radius_mm=positive_radius_mm,
+            hard_negative_fraction=hard_negative_fraction,
         )
 
     inputs = batch["inputs"]
@@ -407,7 +408,7 @@ def train_batch_multi_patch(
     optimizer=None, scaler=None, use_amp=False, max_us_cells=256,
     max_negative_ct_cells=256, contrastive_weight=0.2,
     contrastive_temperature=0.1, negative_exclusion_mm=25.0,
-    positive_radius_mm=10.0,
+    positive_radius_mm=10.0, hard_negative_fraction=0.75,
 ):
     """Supervise US->CT assignments against two CT patches simultaneously.
 
@@ -439,7 +440,10 @@ def train_batch_multi_patch(
     if optimizer is not None:
         optimizer.zero_grad(set_to_none=True)
 
-    use_global_negatives = "ct_negative" in inputs
+    use_hard_negative_candidates = "ct_negative_candidates" in inputs
+    use_global_negatives = "ct_negative" in inputs or use_hard_negative_candidates
+    if "ct_negative" in inputs and use_hard_negative_candidates:
+        raise ValueError("Specify one negative input format, not both")
     if use_global_negatives and (contrastive_weight < 0 or not np.isfinite(contrastive_weight)):
         raise ValueError("contrastive_weight must be nonnegative and finite")
 
@@ -488,7 +492,40 @@ def train_batch_multi_patch(
         if use_global_negatives:
             from .markova_contrastive_loss import global_ct_negative_contrastive_loss
 
-            neg_patch = inputs["ct_negative"].to(device, non_blocking=True)
+            hard_negative_score = None
+            hard_negative_best_score = None
+            hard_negative_selected = None
+            if use_hard_negative_candidates:
+                from .markova_hard_negative_mining import (
+                    choose_hard_or_random, score_ct_candidate_crops,
+                )
+                candidate_crops = inputs["ct_negative_candidates"].to(device, non_blocking=True)
+                candidate_starts = meta["ct_negative_candidate_starts_ijk"]
+                if (candidate_crops.ndim != 6 or candidate_crops.shape[0] != 1 or
+                        candidate_starts.shape != (1, candidate_crops.shape[1], 3)):
+                    raise ValueError("Invalid negative candidate tensor or start geometry")
+                # Rank using valid positive-supervision US anchors, not ignored
+                # pixels. Geometry is used ONLY to label / filter training.
+                mining_anchors = valid_match[positions]
+                if not bool(mining_anchors.any()):
+                    raise ValueError("No positive US anchors for hard-negative selection")
+                anchor_features = us_selected[:, mining_anchors, :].detach()
+                if anchor_features.shape[1] > 64:
+                    anchor_features = anchor_features[:, :64]
+                hardness = score_ct_candidate_crops(
+                    ct_encoder, candidate_crops, anchor_features,
+                )
+                selected_idx, used_hard = choose_hard_or_random(
+                    hardness, hard_negative_fraction, training=(optimizer is not None),
+                )
+                neg_patch = candidate_crops[:, selected_idx]
+                negative_start = candidate_starts[:, selected_idx]
+                hard_negative_score = float(hardness[selected_idx].detach().cpu())
+                hard_negative_best_score = float(hardness.max().detach().cpu())
+                hard_negative_selected = int(used_hard)
+            else:
+                neg_patch = inputs["ct_negative"].to(device, non_blocking=True)
+                negative_start = meta["ct_negative_start_ijk"]
             if neg_patch.ndim != 5 or neg_patch.shape[0] != 1:
                 raise ValueError("Negative crop must have shape [1,1,K,J,I]")
             if optimizer is not None:
@@ -500,7 +537,7 @@ def train_batch_multi_patch(
                 tuple(neg_out.shape[-3:]),
                 stride=int(getattr(ct_encoder, "output_stride", 8)),
                 device=device, dtype=torch.float32,
-            ) + meta["ct_negative_start_ijk"].reshape(1, 3).to(device=device, dtype=torch.float32)
+            ) + negative_start.reshape(1, 3).to(device=device, dtype=torch.float32)
             # Fixed validation sampling; stochastic training sampling.
             if neg_features.shape[1] > max_negative_ct_cells:
                 if optimizer is None:
@@ -609,6 +646,9 @@ def train_batch_multi_patch(
         "spatial_loss": float(spatial_loss.detach().cpu()),
         "contrastive_loss": float(contrastive_loss.detach().cpu()) if contrastive_loss is not None else None,
         "contrastive_anchors": contrastive_anchors,
+        "hard_negative_score": hard_negative_score if use_hard_negative_candidates else None,
+        "hard_negative_best_score": hard_negative_best_score if use_hard_negative_candidates else None,
+        "hard_negative_selected": hard_negative_selected if use_hard_negative_candidates else None,
         "matched": int(positive_errors.numel()),
         "median_mm": float(positive_errors.median().cpu()) if positive_errors.numel() else None,
         "within_10mm": float((positive_errors <= 10).float().mean().cpu()) if positive_errors.numel() else None,
