@@ -12,6 +12,9 @@ kidney masks (scripts/build_frames.py, build_ct_cache.py, build_training_targets
      within 10 deg / 10 mm (the whole chain the trained model will use)
   6. PolyCrop only removes fan pixels, removes some on average, and the masked pixels are zero;
      augment=False gives the plain frame (evaluation)
+  7. flip: mirrored image, same crop, every US cell still on the same CT point, pose differs by
+     exactly 180 degrees about the beam axis
+  8. flip and the sharp target are off by default (old runs replay); when on they do what they say
 
 Run from the project root:
     .venv/bin/python tests/test_sampler.py
@@ -113,6 +116,56 @@ def test_polycrop_and_noise():
     from ctus.markova import networks as n
     assert np.array_equal(plain["valid"], valid)
     assert np.array_equal(plain["us"], n.normalise_us(frames["images"][5], valid))
+
+
+def test_flip_is_a_half_turn_about_the_beam():
+    """Mirroring the columns must leave every US cell on the same physical CT point."""
+    sampler = s.TrainingSampler(["701R"], seed=0)
+    for plane in (2, 5, 8):
+        plain = sampler.example("701R", plane, "positive", np.random.default_rng(1), jitter_mm=0.0, augment=False)
+        flipped = sampler.example("701R", plane, "positive", np.random.default_rng(1), jitter_mm=0.0, augment=False,
+                                  flip=True)
+        assert flipped["flip"] and not plain["flip"]
+        # image and fan mask are mirrored left-right
+        assert np.array_equal(flipped["us"], plain["us"][:, ::-1]) and np.array_equal(flipped["valid"], plain["valid"][:, ::-1])
+        # cell (row, column) of the plain frame is cell (row, 15 - column) of the flipped frame
+        mirror = np.arange(256).reshape(16, 16)[:, ::-1].ravel()
+        assert np.array_equal(flipped["in_fan"], plain["in_fan"][mirror])
+        assert np.array_equal(flipped["eligible"], plain["eligible"][mirror])
+        # ... and it sits on the same CT point
+        cells = s.us_cell_frame_coordinates()
+        assert np.allclose(g.apply(flipped["frame_to_ct"], cells), g.apply(plain["frame_to_ct"], cells[mirror]), atol=1e-9)
+        # same crop, and the same targets row for row (rows are the in-fan cells, in order)
+        assert np.array_equal(flipped["origin"], plain["origin"]) and np.array_equal(flipped["ct"], plain["ct"])
+        full = np.full(256, -1)
+        full[plain["in_fan"]] = np.arange(plain["in_fan"].sum())
+        order = full[mirror][flipped["in_fan"]]                     # plain row of each flipped row
+        assert np.array_equal(flipped["weights"], plain["weights"][order])
+        assert np.array_equal(flipped["matched"], plain["matched"][order])
+        assert np.array_equal(flipped["sink"], plain["sink"][order])
+        # the two poses differ by a proper rotation of exactly 180 degrees about the frame's depth axis
+        relative = np.linalg.inv(plain["frame_to_ct"]) @ flipped["frame_to_ct"]
+        assert np.allclose(relative, s.FLIP_ABOUT_BEAM) and np.isclose(np.linalg.det(relative[:3, :3]), 1.0)
+        angle, shift = p.pose_error(flipped["frame_to_ct"], plain["frame_to_ct"], np.zeros(3))
+        assert np.isclose(angle, 180.0) and shift < 1e-9
+        assert np.allclose(relative[:3, :3] @ [0, 1, 0], [0, 1, 0])           # the beam axis stays
+
+
+def test_options_off_by_default_and_sharp_target():
+    """Default sampler = the old stream; flip_share and the sharp target only act when asked for."""
+    old, same = s.TrainingSampler(KIDNEYS, seed=3), s.TrainingSampler(KIDNEYS, seed=3, flip_share=0.0)
+    new = s.TrainingSampler(KIDNEYS, seed=3, flip_share=0.5, beta=2.0, cutoff_cells=2)
+    flips = 0
+    for step in range(12):
+        a, b, c = old(step), same(step), new(step)
+        assert not a["flip"] and np.array_equal(a["us"], b["us"]) and np.array_equal(a["weights"], b["weights"])
+        flips += c["flip"]
+        if c["matched"].any():
+            rows = c["weights"][c["matched"]]
+            assert np.all((rows > 0).sum(axis=1) <= 33)             # at most the 33 cells within 2 cells
+            assert np.allclose(rows.max(axis=1), 1.0)
+            assert np.all(c["weights"][~c["matched"]] == 0)
+    assert 0 < flips < 12
 
 
 if __name__ == "__main__":

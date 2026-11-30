@@ -19,6 +19,15 @@ Augmentation (Markova Sec. 3.1; parameters not in the paper, our choices), train
     CT (after scaling to [0, 1]) sigma ~ U(0, 0.02), i.e. up to 10 HU
 Evaluation frames use augment=False.
 
+Options added for scripts/pilot_v2.py (all off by default, so earlier runs replay unchanged):
+  - flip_share: share of training examples whose US frame is mirrored left-right. A frame is a
+    plane (z = 0), so mirroring its columns shows the same plane seen from the other side: exactly
+    a 180 degree turn of the frame about its depth (beam) axis, FLIP_ABOUT_BEAM. Image, fan mask
+    and kidney mask are mirrored and frame_to_ct is multiplied by FLIP_ABOUT_BEAM, so every target
+    stays on the same physical point. (TRUSTED probes point head-ward in 36 kidneys and foot-ward
+    in 23, so both directions must be learned.)
+  - beta, cutoff_cells: shape of the soft target (loss.soft_targets).
+
 Crop origins are multiples of 8, so crop cell (i, j, k) is whole-CT cell (i, j, k) + origin / 8.
 
 Kept cells (.ai_duo/20261125_135249): the CT encoder has no normalisation and each descriptor sees
@@ -49,6 +58,8 @@ POLYCROP_VERTICES = (5, 8)
 POLYCROP_RADIUS = (0.5, 1.0)
 US_NOISE_MAX = 0.2
 CT_NOISE_MAX = 0.02
+# Frame coordinates (x lateral, y depth, z normal): x -> -x, z -> -z is a 180 degree turn about y.
+FLIP_ABOUT_BEAM = np.diag([-1.0, 1.0, -1.0, 1.0])
 
 
 def polycrop(valid, rng):
@@ -132,27 +143,37 @@ def crop_descriptors(descriptors, example):
 
 
 class TrainingSampler:
-    def __init__(self, kidneys, seed):
+    def __init__(self, kidneys, seed, flip_share=0.0, beta=L.BETA_PER_CELL, cutoff_cells=None):
         self.kidneys = list(kidneys)
         self.seed = seed
         self.fallbacks = 0
+        self.flip_share = flip_share
+        self.beta = beta
+        self.cutoff_cells = cutoff_cells
 
     def __call__(self, step):
         rng = np.random.default_rng([self.seed, step])
         kidney = self.kidneys[rng.integers(len(self.kidneys))]
         plane = int(rng.integers(11))
         kind = "positive" if rng.random() < POSITIVE_SHARE else "distractor"
-        return self.example(kidney, plane, kind, rng)
+        # the extra draw happens only when flipping is switched on, so old runs replay exactly
+        flip = self.flip_share > 0 and rng.random() < self.flip_share
+        return self.example(kidney, plane, kind, rng, flip=flip)
 
-    def example(self, kidney, plane, kind, rng, jitter_mm=JITTER_MM, augment=True):
+    def example(self, kidney, plane, kind, rng, jitter_mm=JITTER_MM, augment=True, flip=False):
         frames, kidney_pixels, reference, pelvis = _kidney_data(kidney)
         image, valid = frames["images"][plane], frames["valid"][plane]
         if kidney_pixels is None:
             raise FileNotFoundError(f"run scripts/build_training_targets.py first ({kidney}_kidney.npz missing)")
+        kidney_plane = kidney_pixels[plane]
+        if flip:                                             # mirror the columns (left-right)
+            image, valid, kidney_plane = image[:, ::-1].copy(), valid[:, ::-1].copy(), kidney_plane[:, ::-1].copy()
         if augment:
             valid = polycrop(valid, rng)
-        in_fan, eligible = L.us_cell_rows(valid, kidney_pixels[plane])
+        in_fan, eligible = L.us_cell_rows(valid, kidney_plane)
         to_ct = reference @ frame_to_us(frames["pixel_to_world"][plane])
+        if flip:
+            to_ct = to_ct @ FLIP_ABOUT_BEAM
         volume, affine = ct_cache.load(kidney[:3])
         shape = np.array(volume.shape)
         mapped_world = g.apply(to_ct, us_cell_frame_coordinates()[in_fan])
@@ -166,7 +187,8 @@ class TrainingSampler:
         def targets(origin):
             low, high = kept_cells(origin, shape)
             crop_voxels = np.minimum(origin + CROP, shape) - origin
-            return L.soft_targets(mapped_grid - origin, low - origin // CELL, high - low, crop_voxels)
+            return L.soft_targets(mapped_grid - origin, low - origin // CELL, high - low, crop_voxels,
+                                  beta=self.beta, cutoff_cells=self.cutoff_cells)
 
         origin = None
         if kind == "distractor":
@@ -192,7 +214,7 @@ class TrainingSampler:
         if augment:
             us = np.where(valid, us + rng.uniform(0, US_NOISE_MAX) * rng.standard_normal(us.shape, np.float32), 0).astype(np.float32)
             crop = crop + np.float32(rng.uniform(0, CT_NOISE_MAX)) * rng.standard_normal(crop.shape, np.float32)
-        return {"kidney": kidney, "plane": plane, "kind": kind, "origin": origin,
+        return {"kidney": kidney, "plane": plane, "kind": kind, "origin": origin, "flip": bool(flip),
                 "us": us, "ct": crop, "valid": valid,
                 "in_fan": in_fan, "eligible": eligible, "weights": weights.astype(np.float32),
                 "matched": matched, "sink": sink, "mapped_voxels": mapped_grid - low * CELL,

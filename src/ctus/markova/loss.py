@@ -69,12 +69,16 @@ def us_cell_rows(valid, kidney_pixels, pixel_mm=1.25):
     return in_fan.ravel(), in_fan.ravel() & near
 
 
-def soft_targets(mapped_voxels, kept_low, kept_cells, crop_voxels, beta=BETA_PER_CELL):
+def soft_targets(mapped_voxels, kept_low, kept_cells, crop_voxels, beta=BETA_PER_CELL, cutoff_cells=None):
     """
     mapped_voxels (R, 3): ground-truth positions of the supervised US cells, in crop voxel
         coordinates (voxel 0 = the crop origin).
     kept_low (3,): first kept cell of the crop (crop cell index); kept_cells (3,): kept cells per axis.
     crop_voxels (3,): crop size in voxels.
+    beta: decay per cell (10 mm). cutoff_cells: if given, cells further than this many cells from
+        m(i) get weight 0 (the "sharp" recipe of scripts/pilot_v2.py: beta 2, cut-off 2 cells, so
+        the true cell holds about a third of the weight instead of 2%). Default: the paper's
+        Eq. 4 with no cut-off, as in every run before pilot_v2.
     Returns weights (R, C) over the kept cells (Eq. 4, unnormalised; zero unless matched) and the
     row status masks matched, sink (R,) bool; rows that are neither are ignored.
     """
@@ -85,6 +89,8 @@ def soft_targets(mapped_voxels, kept_low, kept_cells, crop_voxels, beta=BETA_PER
     grid = np.stack(np.meshgrid(*[np.arange(c) for c in kept_cells], indexing="ij"), -1).reshape(-1, 3)
     distance = np.linalg.norm(cell[:, None, :] - grid[None], axis=2)
     weights = np.where(matched[:, None], np.exp(-beta * distance), 0.0)
+    if cutoff_cells is not None:
+        weights[distance > cutoff_cells + 1e-9] = 0.0
     return weights, matched, ~inside_crop
 
 

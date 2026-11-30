@@ -15,6 +15,7 @@ A = ln(2 + e), B = ln(3 + e); all real logits 0 and alpha = 1 unless said otherw
   9. a +100 logit on an out-of-fan US row changes neither the loss nor the gradients
  10. ignored rows enter the column normaliser but not the loss; no target at all -> None
  11. the match rule: best dual score, rejected when the row sink is more likely
+ 12. the sharp target (beta 2, cut-off 2 cells): zero beyond 20 mm, about a third on the true cell
 
 Run from the project root:
     .venv/bin/python tests/test_loss.py
@@ -104,6 +105,27 @@ def test_eq4_weights_no_cutoff():
     # 3D, no cut-off: every kept cell has weight
     weights, _, _ = L.soft_targets(np.array([[19.5, 19.5, 19.5]]), [0, 0, 0], [5, 5, 5], [40, 40, 40])
     assert (weights[0] > 0).all()
+
+
+def test_sharp_target_cutoff():
+    # the pilot_v2 recipe: beta 2 per cell, nothing beyond 2 cells (20 mm)
+    weights, matched, _ = L.soft_targets(np.array([[3.5, 3.5, 3.5]]), [0, 0, 0], [5, 1, 1], [40, 8, 8],
+                                         beta=2.0, cutoff_cells=2)
+    assert matched[0]
+    assert np.allclose(weights[0], [1, E ** -2, E ** -4, 0, 0], atol=1e-9)
+    # 3D: the partner in the middle of 9^3 kept cells; weight only within 2 cells, and the true
+    # cell holds about a third of it (2% with the default beta 1 and no cut-off on 20^3 cells)
+    weights, _, _ = L.soft_targets(np.array([[35.5, 35.5, 35.5]]), [0, 0, 0], [9, 9, 9], [72, 72, 72],
+                                   beta=2.0, cutoff_cells=2)
+    grid = np.stack(np.meshgrid(*[np.arange(9)] * 3, indexing="ij"), -1).reshape(-1, 3)
+    distance = np.linalg.norm(grid - 4, axis=1)
+    assert np.all(weights[0][distance > 2] == 0) and np.all(weights[0][distance <= 2] > 0)
+    share = weights[0] / weights[0].sum()
+    assert 0.30 < share.max() < 0.40 and share.argmax() == np.ravel_multi_index((4, 4, 4), (9, 9, 9))
+    assert share[distance <= 1].sum() > 0.6
+    # the default is unchanged: no cut-off
+    default, _, _ = L.soft_targets(np.array([[35.5, 35.5, 35.5]]), [0, 0, 0], [9, 9, 9], [72, 72, 72])
+    assert (default[0] > 0).all()
 
 
 def test_row_status():
