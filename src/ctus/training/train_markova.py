@@ -41,6 +41,8 @@ from ctus.models.markova.markova_run_utils import (  # noqa: E402
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--encoder-context", choices=("none", "dilated"), default="none",
+                        help="none = original encoders; dilated = multiscale context at stride 8")
     parser.add_argument("--ct-patches", type=int, choices=(1, 2), default=1,
                         help="1=original baseline, 2=greedy two-patch training")
     parser.add_argument("--global-negatives", action="store_true",
@@ -62,6 +64,16 @@ def arguments():
     parser.add_argument("--contrastive-weight", type=float, default=0.2)
     parser.add_argument("--contrastive-temperature", type=float, default=0.1)
     parser.add_argument("--positive-radius-mm", type=float, default=10.0)
+    parser.add_argument("--pose-weight", type=float, default=0.0,
+                        help="Experiment 8: weight of pose-ranking objective, 0=disabled")
+    parser.add_argument("--pose-count", type=int, default=4,
+                        help="Rigid negative pose hypotheses per US frame")
+    parser.add_argument("--pose-translation-mm", type=float, default=20.0,
+                        help="Magnitude of local-frame translation perturbations")
+    parser.add_argument("--pose-rotation-deg", type=float, default=20.0,
+                        help="Magnitude of proper-rotation perturbations")
+    parser.add_argument("--pose-max-anchors", type=int, default=64,
+                        help="US descriptors used in pairwise pose ranking")
     parser.add_argument("--max-us-cells", type=int, default=256,
                         help="Max US descriptors in each two-patch loss step")
     parser.add_argument("--lr", type=float, default=1e-4)
@@ -108,12 +120,16 @@ def write_checkpoint(path, epoch, step, best_val_loss, models, optimizer,
 def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
               epoch, total_epochs, log_every, save_every, recovery_callback, max_us_cells,
               max_negative_ct_cells, contrastive_weight, contrastive_temperature,
-              negative_exclusion_mm, positive_radius_mm, hard_negative_fraction=0.75):
+              negative_exclusion_mm, positive_radius_mm, hard_negative_fraction=0.75,
+              pose_weight=0.0, pose_count=4, pose_translation_mm=20.0,
+              pose_rotation_deg=20.0, pose_max_anchors=64):
     training = optimizer is not None
     for model in models:
         model.train(training)
 
     result = {"loss": [], "spatial_loss": [], "contrastive_loss": [], "contrastive_anchors": [],
+              "pose_loss": [], "pose_comparisons": [], "pose_positive_score": [],
+              "pose_negative_score": [], "pose_correct_fraction": [],
               "hard_negative_score": [], "hard_negative_best_score": [], "hard_negative_selected": [],
               "median_mm": [], "within_10mm": [],
               "positive_detection_rate": [], "patch_sink_accuracy": []}
@@ -133,6 +149,9 @@ def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
                 negative_exclusion_mm=negative_exclusion_mm,
                 positive_radius_mm=positive_radius_mm,
                 hard_negative_fraction=hard_negative_fraction,
+                pose_weight=pose_weight, pose_count=pose_count,
+                pose_translation_mm=pose_translation_mm,
+                pose_rotation_deg=pose_rotation_deg, pose_max_anchors=pose_max_anchors,
             )
 
         for key in result:
@@ -150,14 +169,22 @@ def run_epoch(loader, models, criterion, device, optimizer, scaler, amp,
                 f"Epoch {epoch}/{total_epochs} {label} {index}/{len(loader)} | "
                 f"loss={np.mean(result['loss']):.4f} | "
                 f"matched={total_matches} | "
+                f"pose_pairs={sum(result['pose_comparisons']):.0f} | "
                 f"elapsed={time.monotonic() - running_start:.1f}s",
                 flush=True,
             )
 
+    if pose_weight > 0 and not any(n > 0 for n in result["pose_comparisons"]):
+        raise RuntimeError("No geometrically comparable pose candidates were found; do not train with a zero pose objective. Inspect CT patch coverage or pose offsets.")
     return {"loss": float(np.mean(result["loss"])),
             "spatial_loss": float(np.mean(result["spatial_loss"])) if result["spatial_loss"] else None,
             "contrastive_loss": float(np.mean(result["contrastive_loss"])) if result["contrastive_loss"] else None,
             "contrastive_anchors_mean": float(np.mean(result["contrastive_anchors"])) if result["contrastive_anchors"] else None,
+            "pose_loss": float(np.mean(result["pose_loss"])) if result["pose_loss"] else None,
+            "pose_comparisons": float(np.mean(result["pose_comparisons"])) if result["pose_comparisons"] else None,
+            "pose_positive_score": float(np.mean(result["pose_positive_score"])) if result["pose_positive_score"] else None,
+            "pose_negative_score": float(np.mean(result["pose_negative_score"])) if result["pose_negative_score"] else None,
+            "pose_correct_fraction": float(np.mean(result["pose_correct_fraction"])) if result["pose_correct_fraction"] else None,
             "hard_negative_score_mean": float(np.mean(result["hard_negative_score"])) if result["hard_negative_score"] else None,
             "hard_negative_best_score_mean": float(np.mean(result["hard_negative_best_score"])) if result["hard_negative_best_score"] else None,
             "hard_negative_selected_rate": float(np.mean(result["hard_negative_selected"])) if result["hard_negative_selected"] else None,
@@ -174,6 +201,14 @@ def main():
 
     if args.epochs < 1 or args.lr <= 0 or args.num_workers < 0 or args.max_us_cells < 1:
         raise ValueError("Check epochs, learning rate and num_workers.")
+    if args.pose_weight < 0 or not np.isfinite(args.pose_weight):
+        raise ValueError("--pose-weight must be nonnegative and finite")
+    if args.pose_weight > 0:
+        if args.ct_patches != 2 or not args.global_negatives or args.encoder_context != "dilated":
+            raise ValueError("Experiment 8 pose ranking requires --ct-patches 2, --global-negatives and --encoder-context dilated")
+        if not (1 <= args.pose_count <= 12 and 8 <= args.pose_max_anchors <= args.max_us_cells and
+                args.pose_translation_mm > 0 and 0 < args.pose_rotation_deg <= 90):
+            raise ValueError("Invalid pose hypothesis count, anchors, or perturbation parameters")
     if args.hard_negatives:
         if not args.global_negatives:
             raise ValueError("--hard-negatives requires --global-negatives")
@@ -251,8 +286,8 @@ def main():
     val_loader = DataLoader(val_data, batch_size=1, shuffle=False,
                             num_workers=args.num_workers, pin_memory=(device.type == "cuda"))
 
-    models = (MarkovaUSDescriptorEncoder2D().to(device),
-              MarkovaCTDescriptorEncoder3D().to(device),
+    models = (MarkovaUSDescriptorEncoder2D(context_mode=args.encoder_context).to(device),
+              MarkovaCTDescriptorEncoder3D(context_mode=args.encoder_context).to(device),
               MarkovaDualSoftmaxMatcher().to(device))
     criterion = MarkovaSpatialCorrespondenceLoss(beta=args.beta, distance_unit="mm")
     optimizer = torch.optim.AdamW(
@@ -269,6 +304,13 @@ def main():
         resume_file = args.resume if args.resume.is_absolute() else PROJECT_ROOT / args.resume
         checkpoint = torch.load(resume_file, map_location="cpu", weights_only=True)
         stored_args = checkpoint.get("train_args", {})
+        for key in ("pose_weight", "pose_count", "pose_translation_mm", "pose_rotation_deg", "pose_max_anchors"):
+            if stored_args.get(key, {"pose_weight": 0.0, "pose_count": 4,
+                                   "pose_translation_mm": 20.0, "pose_rotation_deg": 20.0,
+                                   "pose_max_anchors": 64}[key]) != getattr(args, key):
+                raise ValueError(f"Cannot resume: {key} differs from saved experiment")
+        if stored_args.get("encoder_context", "none") != args.encoder_context:
+            raise ValueError("Cannot resume with a different encoder-context architecture")
         if stored_args.get("hard_negatives", False) != args.hard_negatives:
             raise ValueError("Cannot resume with different hard-negative mining settings")
         if args.hard_negatives:
@@ -309,6 +351,7 @@ def main():
         "train_samples": len(train_rows), "val_samples": len(val_rows),
         "train_patients": len({r["patient_id"] for r in train_rows}),
         "val_patients": len({r["patient_id"] for r in val_rows}),
+        "encoder_context": args.encoder_context,
         "ct_patches": args.ct_patches,
         "max_us_cells": args.max_us_cells if args.ct_patches == 2 else None,
         "global_negative_sampling": args.global_negatives,
@@ -317,7 +360,13 @@ def main():
         "hard_negative_fraction": args.hard_negative_fraction if args.hard_negatives else None,
         "negative_exclusion_mm": args.negative_exclusion_mm if args.global_negatives else None,
         "contrastive_weight": args.contrastive_weight if args.global_negatives else None,
-        "note": "Two positive CT patches and safe real CT negatives; Exp4 feature-similarity ranking is organ-agnostic. No reflection, no full-volume backpropagation, no test patients.",
+        "pose_training": args.pose_weight > 0,
+        "pose_weight": args.pose_weight,
+        "pose_count": args.pose_count,
+        "pose_translation_mm": args.pose_translation_mm,
+        "pose_rotation_deg": args.pose_rotation_deg,
+        "pose_max_anchors": args.pose_max_anchors,
+        "note": "Two positive CT patches, sampled real CT negatives and optional organ-agnostic pose ranking. No reflection, no full-volume backpropagation, no test patients.",
     })
 
     print(f"Device: {device} | train={len(train_rows)} | val={len(val_rows)} | epochs={args.epochs}", flush=True)
@@ -342,6 +391,8 @@ def main():
             args.max_us_cells, args.max_negative_ct_cells, args.contrastive_weight,
             args.contrastive_temperature, args.negative_exclusion_mm, args.positive_radius_mm,
             args.hard_negative_fraction,
+            args.pose_weight, args.pose_count, args.pose_translation_mm,
+            args.pose_rotation_deg, args.pose_max_anchors,
         )
         global_step += len(train_loader)
         val_stats = run_epoch(
@@ -350,6 +401,8 @@ def main():
             args.max_us_cells, args.max_negative_ct_cells, args.contrastive_weight,
             args.contrastive_temperature, args.negative_exclusion_mm, args.positive_radius_mm,
             args.hard_negative_fraction,
+            args.pose_weight, args.pose_count, args.pose_translation_mm,
+            args.pose_rotation_deg, args.pose_max_anchors,
         )
 
         row = {
@@ -362,6 +415,16 @@ def main():
             "val_contrastive_loss": val_stats["contrastive_loss"],
             "train_contrastive_anchors_mean": train_stats["contrastive_anchors_mean"],
             "val_contrastive_anchors_mean": val_stats["contrastive_anchors_mean"],
+            "train_pose_loss": train_stats["pose_loss"],
+            "val_pose_loss": val_stats["pose_loss"],
+            "train_pose_comparisons": train_stats["pose_comparisons"],
+            "val_pose_comparisons": val_stats["pose_comparisons"],
+            "train_pose_correct_fraction": train_stats["pose_correct_fraction"],
+            "val_pose_correct_fraction": val_stats["pose_correct_fraction"],
+            "train_pose_positive_score": train_stats["pose_positive_score"],
+            "val_pose_positive_score": val_stats["pose_positive_score"],
+            "train_pose_negative_score": train_stats["pose_negative_score"],
+            "val_pose_negative_score": val_stats["pose_negative_score"],
             "train_hard_negative_score_mean": train_stats["hard_negative_score_mean"],
             "train_hard_negative_best_score_mean": train_stats["hard_negative_best_score_mean"],
             "train_hard_negative_selected_rate": train_stats["hard_negative_selected_rate"],

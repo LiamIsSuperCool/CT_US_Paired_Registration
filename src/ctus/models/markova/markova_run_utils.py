@@ -309,7 +309,9 @@ def train_batch(batch, us_encoder, ct_encoder, matcher, criterion, device,
                 optimizer=None, scaler=None, use_amp=False, max_us_cells=256,
                 max_negative_ct_cells=256, contrastive_weight=0.2,
                 contrastive_temperature=0.1, negative_exclusion_mm=25.0,
-                positive_radius_mm=10.0, hard_negative_fraction=0.75):
+                positive_radius_mm=10.0, hard_negative_fraction=0.75,
+                pose_weight=0.0, pose_count=4, pose_translation_mm=20.0,
+                pose_rotation_deg=20.0, pose_max_anchors=64):
     """Compute one complete end-to-end local Markova-style training step."""
     if batch["inputs"]["ct"].ndim == 6:
         return train_batch_multi_patch(
@@ -322,6 +324,9 @@ def train_batch(batch, us_encoder, ct_encoder, matcher, criterion, device,
             negative_exclusion_mm=negative_exclusion_mm,
             positive_radius_mm=positive_radius_mm,
             hard_negative_fraction=hard_negative_fraction,
+            pose_weight=pose_weight, pose_count=pose_count,
+            pose_translation_mm=pose_translation_mm,
+            pose_rotation_deg=pose_rotation_deg, pose_max_anchors=pose_max_anchors,
         )
 
     inputs = batch["inputs"]
@@ -409,6 +414,8 @@ def train_batch_multi_patch(
     max_negative_ct_cells=256, contrastive_weight=0.2,
     contrastive_temperature=0.1, negative_exclusion_mm=25.0,
     positive_radius_mm=10.0, hard_negative_fraction=0.75,
+    pose_weight=0.0, pose_count=4, pose_translation_mm=20.0,
+    pose_rotation_deg=20.0, pose_max_anchors=64,
 ):
     """Supervise US->CT assignments against two CT patches simultaneously.
 
@@ -607,6 +614,38 @@ def train_batch_multi_patch(
             )
             loss = spatial_loss + contrastive_weight * contrastive_loss
 
+        pose_loss = None
+        pose_metrics = {"pose_comparisons": None, "pose_positive_score": None,
+                        "pose_negative_score": None, "pose_correct_fraction": None}
+        if pose_weight > 0:
+            from .markova_pose_ranking import make_candidate_poses, pose_ranking_loss
+            if "reference_frame_to_ct_world" not in targets:
+                raise ValueError("Pose training needs reference_frame_to_ct_world as a training label")
+            if "ct_affine" not in meta or "us_cell_centres_uv" not in targets:
+                raise ValueError("Pose training requires CT affine and US cell-centre geometry")
+            # Training draws new pose perturbations each step. Validation uses
+            # a per-sample fixed seed, independent of random training order.
+            pose_generator = None
+            if optimizer is None:
+                pose_generator = torch.Generator(device="cpu").manual_seed(seed)
+            candidates = make_candidate_poses(
+                targets["reference_frame_to_ct_world"].reshape(4, 4),
+                count=pose_count, translation_mm=pose_translation_mm,
+                rotation_deg=pose_rotation_deg, generator=pose_generator,
+            )
+            uv = targets["us_cell_centres_uv"].reshape(-1, 2).to(device)
+            pose_loss, pose_metrics = pose_ranking_loss(
+                us_selected, full_features, uv[positions], full_centres,
+                ct_valid.reshape(-1), ct_targets.reshape(-1, 3),
+                targets["reference_frame_to_ct_world"].reshape(4, 4),
+                meta["ct_affine"].reshape(4, 4), spacing,
+                image_shape_hw=tuple(us.shape[-2:]),
+                pixel_spacing_mm=float(torch.as_tensor(meta["us_pixel_spacing_mm"]).reshape(-1)[0]),
+                candidate_poses=candidates,
+                max_anchors=pose_max_anchors,
+            )
+            loss = loss + pose_weight * pose_loss
+
     if not bool(torch.isfinite(loss).item()):
         raise FloatingPointError("Multi-patch training loss became NaN/Inf.")
 
@@ -646,6 +685,8 @@ def train_batch_multi_patch(
         "spatial_loss": float(spatial_loss.detach().cpu()),
         "contrastive_loss": float(contrastive_loss.detach().cpu()) if contrastive_loss is not None else None,
         "contrastive_anchors": contrastive_anchors,
+        "pose_loss": float(pose_loss.detach().cpu()) if pose_loss is not None else None,
+        **pose_metrics,
         "hard_negative_score": hard_negative_score if use_hard_negative_candidates else None,
         "hard_negative_best_score": hard_negative_best_score if use_hard_negative_candidates else None,
         "hard_negative_selected": hard_negative_selected if use_hard_negative_candidates else None,

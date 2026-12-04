@@ -77,8 +77,14 @@ def load_models(checkpoint_path, device, expected_manifest_sha):
     if saved.get("manifest_sha256") != expected_manifest_sha:
         raise ValueError("Checkpoint was trained using a different manifest.")
 
-    models = (MarkovaUSDescriptorEncoder2D().to(device).eval(),
-              MarkovaCTDescriptorEncoder3D().to(device).eval(),
+    # Old checkpoints default to the original architecture. Experiment 7
+    # records the new encoder choice in train_args, so no manual evaluator
+    # flags and no unsafe non-strict weight loading are required.
+    context_mode = saved.get("train_args", {}).get("encoder_context", "none")
+    if context_mode not in ("none", "dilated"):
+        raise ValueError(f"Unsupported checkpoint encoder_context: {context_mode!r}")
+    models = (MarkovaUSDescriptorEncoder2D(context_mode=context_mode).to(device).eval(),
+              MarkovaCTDescriptorEncoder3D(context_mode=context_mode).to(device).eval(),
               MarkovaDualSoftmaxMatcher().to(device).eval())
 
     for model, name in zip(models, ("us_encoder", "ct_encoder", "matcher")):

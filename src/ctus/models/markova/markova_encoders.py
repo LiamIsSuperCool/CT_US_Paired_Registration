@@ -68,13 +68,63 @@ class ResidualBlock3D(nn.Module):
         return self.activation(y + residual)
 
 
+
+
+class DilatedContext2D(nn.Module):
+    """Multiscale descriptor-grid context without changing grid stride/coordinates.
+
+    Depthwise 3x3 dilated branches cover offsets of 1, 2 and 4 descriptor
+    cells in each direction. The zero-initialized fusion starts as an exact
+    identity residual, allowing gradual learning of wider spatial context.
+    """
+
+    def __init__(self, channels):
+        super().__init__()
+        self.branches = nn.ModuleList([
+            nn.Conv2d(channels, channels, kernel_size=3, padding=dilation,
+                      dilation=dilation, groups=channels, bias=False)
+            for dilation in (1, 2, 4)
+        ])
+        self.fusion = nn.Conv2d(3 * channels, channels, kernel_size=1, bias=False)
+        nn.init.zeros_(self.fusion.weight)
+
+    def forward(self, x):
+        views = [F.leaky_relu(branch(x), negative_slope=0.1) for branch in self.branches]
+        return x + self.fusion(torch.cat(views, dim=1))
+
+
+class DilatedContext3D(nn.Module):
+    """3D counterpart of DilatedContext2D, applied to the CT stride-8 grid."""
+
+    def __init__(self, channels):
+        super().__init__()
+        self.branches = nn.ModuleList([
+            nn.Conv3d(channels, channels, kernel_size=3, padding=dilation,
+                      dilation=dilation, groups=channels, bias=False)
+            for dilation in (1, 2, 4)
+        ])
+        self.fusion = nn.Conv3d(3 * channels, channels, kernel_size=1, bias=False)
+        nn.init.zeros_(self.fusion.weight)
+
+    def forward(self, x):
+        views = [F.leaky_relu(branch(x), negative_slope=0.1) for branch in self.branches]
+        return x + self.fusion(torch.cat(views, dim=1))
+
+
+def _validate_context_mode(context_mode):
+    if context_mode not in ("none", "dilated"):
+        raise ValueError("context_mode must be 'none' or 'dilated'.")
+
+
 class MarkovaUSDescriptorEncoder2D(nn.Module):
     """US frame [N,1,H,W] -> [N,32,H/8,W/8], H/W multiples of 16."""
 
     output_stride = 8
 
-    def __init__(self, descriptor_channels=32, feature_widths=DEFAULT_FEATURE_WIDTHS):
+    def __init__(self, descriptor_channels=32, feature_widths=DEFAULT_FEATURE_WIDTHS,
+                 context_mode="none"):
         super().__init__()
+        _validate_context_mode(context_mode)
         channels = _validate_channels(descriptor_channels, feature_widths)
         c0, c1, c2, c3, c4 = channels
 
@@ -85,6 +135,13 @@ class MarkovaUSDescriptorEncoder2D(nn.Module):
         self.bottleneck16 = ResidualBlock2D(c3, c4)
         self.decode8 = ResidualBlock2D(c4 + c3, c3)
         self.projection = nn.Conv2d(c3, descriptor_channels, kernel_size=1)
+        # Preserve the baseline model's RNG stream for controlled experiments:
+        # extra context initialization must not change downstream CT/matcher
+        # weights or dataloader randomization at the same training seed.
+        self.context = None
+        if context_mode == "dilated":
+            with torch.random.fork_rng(devices=[]):
+                self.context = DilatedContext2D(c3)
 
     def forward(self, x):
         _validate_input(x, dimensionality=2)
@@ -97,6 +154,8 @@ class MarkovaUSDescriptorEncoder2D(nn.Module):
 
         up8 = F.interpolate(at16, size=at8.shape[2:], mode="bilinear", align_corners=False)
         merged8 = self.decode8(torch.cat((at8, up8), dim=1))
+        if self.context is not None:
+            merged8 = self.context(merged8)
         return self.projection(merged8)
 
 
@@ -109,8 +168,10 @@ class MarkovaCTDescriptorEncoder3D(nn.Module):
 
     output_stride = 8
 
-    def __init__(self, descriptor_channels=32, feature_widths=DEFAULT_FEATURE_WIDTHS):
+    def __init__(self, descriptor_channels=32, feature_widths=DEFAULT_FEATURE_WIDTHS,
+                 context_mode="none"):
         super().__init__()
+        _validate_context_mode(context_mode)
         channels = _validate_channels(descriptor_channels, feature_widths)
         c0, c1, c2, c3, c4 = channels
 
@@ -121,6 +182,10 @@ class MarkovaCTDescriptorEncoder3D(nn.Module):
         self.bottleneck16 = ResidualBlock3D(c3, c4)
         self.decode8 = ResidualBlock3D(c4 + c3, c3)
         self.projection = nn.Conv3d(c3, descriptor_channels, kernel_size=1)
+        self.context = None
+        if context_mode == "dilated":
+            with torch.random.fork_rng(devices=[]):
+                self.context = DilatedContext3D(c3)
 
     def forward(self, x):
         _validate_input(x, dimensionality=3)
@@ -133,6 +198,8 @@ class MarkovaCTDescriptorEncoder3D(nn.Module):
 
         up8 = F.interpolate(at16, size=at8.shape[2:], mode="trilinear", align_corners=False)
         merged8 = self.decode8(torch.cat((at8, up8), dim=1))
+        if self.context is not None:
+            merged8 = self.context(merged8)
         return self.projection(merged8)
 
 
