@@ -9,3 +9,9 @@ The following instructions allow you to setup and run the project:
 
 Work summary (method, results so far and the Nov 16 lab stand-up):
          https://claude.ai/artifact/N5gsx7eYwcsBshh4x7kEuR
+
+## Each model has their own branch, and instructions on how to run them.
+
+Model A: 
+
+Model B: 
