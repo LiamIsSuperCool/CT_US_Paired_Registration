@@ -1,0 +1,17 @@
+.en { border-left: 4px solid #2a78d6; padding: 2px 0 2px 12px; margin: 10px 0 14px; }
+.fa { direction: rtl; text-align: right; border-right: 4px solid #eb6834; padding: 2px 12px 2px 0; margin: 10px 0 26px;
+      font-family: "Noto Sans Arabic", "Noto Naskh Arabic", "DejaVu Sans", sans-serif; font-size: 10.5pt; line-height: 1.85; background: #fdf9f6; }
+.fa h2, .fa h3 { font-family: "Noto Sans Arabic", sans-serif; }
+.fa h2 { border-bottom: 1px solid #eb6834; color: #b4481d; }
+.en h2 { color: #1d5aa6; }
+.fa th, .fa td { text-align: right; }
+.fa code { direction: ltr; unicode-bidi: embed; }
+.fa ul, .fa ol { padding-right: 20px; padding-left: 0; }
+.fa blockquote { border-left: none; border-right: 3px solid #eb6834; background: #fbefe8; }
+.lang { font-size: 8pt; font-weight: bold; letter-spacing: .6px; color: #777; margin: 0; }
+.cover h1 { margin-bottom: 4px; }
+.cover .fatitle { direction: rtl; text-align: right; font-family: "Noto Sans Arabic", sans-serif; font-size: 17pt; font-weight: bold; margin: 6px 0 10px; }
+.pb { break-before: page; }
+div.en { break-before: page; }
+.cover + div.en { break-before: auto; }
+.lang { break-after: avoid; }

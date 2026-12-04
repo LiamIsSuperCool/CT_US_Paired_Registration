@@ -227,3 +227,6 @@ __pycache__/
 *.pt
 *.pth
 /.venv/
+# AI duo (Claude <-> Codex review tool) working files
+/.ai_duo/
+/ai_duo_starter/
