@@ -49,20 +49,36 @@ __Experiment 8 - Pose-aware Ranking Loss (Steps 17–19)__: Introduces an additi
 All files are relative to the path __src/ctus__.
 This list is a collection of the most important source files for Model B:
 
-__preprocessing/slice_generator.py__: Generates randomized 2D US slices and their spatial metadata.\n
+__preprocessing/slice_generator.py__: Generates randomized 2D US slices and their spatial metadata.
+
 __preprocessing/ct_preprocessing.py__: Loads and preprocesses native-resolution CT volumes and extracts CT patches.
+
 __data/pair.py__: Establishes paired image geometry and reference transformations.
+
 __data/paired_dataset.py__: Constructs training samples and patient-level dataset splits.
+
 __data/global_negative_dataset.py__: Samples spatially separated negative CT patches.
+
 __data/hard_negative_dataset.py__: Generates candidate patches for hard-negative mining.
+
 __models/markova/markova_encoders.py__: Defines the 2D US and 3D CT descriptor networks.
+
 __models/markova/markova_matching.py__: Implements descriptor similarity and dual-softmax matching.
+
 __models/markova/markova_spatial_loss.py__: Calculates the spatial correspondence loss.
+
 __models/markova/markova_contrastive_loss.py__: Calculates the contrastive learning loss.
+
 __models/markova/markova_hard_negative_mining.py__: Ranks and selects confusing negative candidates.
+
 __models/markova/markova_pose_ranking.py__: Implements pose-aware ranking loss.
+
 __models/markova/markova_run_utils.py__: Provides training utilities, RANSAC and geometric calculations.
+
 __training/train_markova.py__: Controls model training and checkpoint generation.
+
 __evaluation/evaluate_markova.py__: Performs global registration and evaluates predicted transformations.
+
 __evaluation/ct_sliding_window.py__: Extracts descriptors across complete CT volumes.
+
 __evaluation/geometry_topk.py__: Implements multi-candidate geometric pose estimation.
