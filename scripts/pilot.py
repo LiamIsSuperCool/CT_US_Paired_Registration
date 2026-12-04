@@ -21,6 +21,10 @@ No pass bar: this is a pilot. The perfect-match oracle on the same frames is the
 
 Run from the project root (about 4 h):
     .venv/bin/python -W ignore scripts/pilot.py --run-name pilot_fold1_paper
+Continue a finished run (same split and sampler stream; steps after the checkpoint's step, evaluated
+every 10k; checkpoints without optimiser state restart AdamW fresh at the same learning rate):
+    .venv/bin/python -W ignore scripts/pilot.py --run-name pilot_fold1_paper_60k \
+        --resume outputs/runs/pilot_fold1_paper/model_30k.pt --steps 60000
 Output: outputs/runs/<run-name>/{split.txt, oracle.csv, log.csv, eval.csv, sweep.csv, summary.txt,
         model_<step>.pt}
 """
@@ -73,7 +77,8 @@ def summarise(rows, label):
     line = (f"  {label:22} single frame: "
             f"{p.paper_metrics_line([r['rotation_deg'] for r in kidney], [r['displacement_mm'] for r in kidney])}\n"
             f"  {'':22} secondary 10/10 {pose10}/{len(kidney)}, 15/20 {pose15}/{len(kidney)} | kidney rows "
-            f"accepted {accepted:.0%} | accepted error median {error:.1f} mm | far rows accepted {far:.1%}")
+            f"accepted {accepted:.0%} | accepted error median {error:.1f} mm | far rows accepted {far:.1%}, their "
+            f"error median {np.nanmedian([r['far_accepted_median_mm'] for r in kidney]) if kidney else np.nan:.1f} mm")
     if empty:
         false = [r["accepted_ineligible_in_fan"] for r in empty]
         line += f" | empty frames {len(empty)}: accepted rows median {np.median(false):.0f}, max {max(false)}"
@@ -90,7 +95,10 @@ def sweep_line(sweeps, label):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run-name", default="pilot_fold1_paper")
-    output = g.PROJECT_ROOT / "outputs" / "runs" / parser.parse_args().run_name
+    parser.add_argument("--resume", type=Path, help="checkpoint to continue from")
+    parser.add_argument("--steps", type=int, default=STEPS)
+    arguments = parser.parse_args()
+    output = g.PROJECT_ROOT / "outputs" / "runs" / arguments.run_name
     output.mkdir(parents=True, exist_ok=True)
     lines = []
 
@@ -121,9 +129,22 @@ def main():
     torch.manual_seed(SEED)
     model = n.DescriptorModel().cuda()
     optimiser = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=0.01)
+    first_step, evaluate_at = 1, EVALUATE_AT
+    if arguments.resume is not None:
+        checkpoint = torch.load(arguments.resume)
+        assert sorted(checkpoint["training_kidneys"]) == sorted(training), "checkpoint is from another split"
+        model.load_state_dict(checkpoint["model"])
+        if "optimiser" in checkpoint:
+            optimiser.load_state_dict(checkpoint["optimiser"])
+        first_step = checkpoint["step"] + 1
+        evaluate_at = tuple(range(checkpoint["step"] + 10000, arguments.steps + 1, 10000))
+        say(f"Resumed from {arguments.resume} (step {checkpoint['step']}, optimiser state "
+            f"{'restored' if 'optimiser' in checkpoint else 'not saved: AdamW restarted'}); "
+            f"training to {arguments.steps}, evaluation at {evaluate_at}")
+        say("")
     sampler = s.TrainingSampler(training, SEED)
     log, evaluations, sweep_rows, skipped, start = [], [], [], 0, time.time()
-    for step in range(1, STEPS + 1):
+    for step in range(first_step, arguments.steps + 1):
         example = sampler(step)
         loss = training_step(model, optimiser, example)
         if loss is None:
@@ -135,13 +156,14 @@ def main():
             recent = np.median([r["loss"] for r in log[-1000:]])
             print(f"  step {step} loss median (last 1000) {recent:.3f} alpha {model.alpha.item():.3f} "
                   f"{time.time() - start:.0f} s", flush=True)
-        if step in EVALUATE_AT:
+        if step in evaluate_at:
             # The largest whole CT (398) needs 9.3 GB of the 12 GB card: release training memory first
             del example, loss
             optimiser.zero_grad(set_to_none=True)
             torch.cuda.empty_cache()
             o.write_csv(output / "log.csv", log)
-            torch.save({"model": model.state_dict(), "step": step, "training_kidneys": training},
+            torch.save({"model": model.state_dict(), "optimiser": optimiser.state_dict(), "step": step,
+                        "training_kidneys": training},
                        output / f"model_{step // 1000}k.pt")
             rows = {"held out": [], "training reference": []}
             sweeps = {"held out": [], "training reference": []}

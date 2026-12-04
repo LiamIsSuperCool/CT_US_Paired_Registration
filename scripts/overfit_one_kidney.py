@@ -209,6 +209,8 @@ def evaluate(model, kidney, step, matches=None):
                 "far_rows": int((~elig).sum()), "margin_eligible_median": float(np.median(margin[elig])),
                 "margin_far_median": float(np.median(margin[~elig])) if (~elig).any() else np.nan,
                 "accepted_median_mm": median, "accepted_p90_mm": p90,
+                "far_accepted_median_mm": percentile(error[~elig & accepted], 50),
+                "far_accepted_within_20mm": float(np.mean(error[~elig & accepted] <= 20)) if (~elig & accepted).any() else np.nan,
                 "oracle_median_same_rows_mm": oracle_median, "oracle_p90_same_rows_mm": oracle_p90,
                 "oracle_median_all_eligible_mm": percentile(oracle_error[elig], 50),
                 "raw_best_median_mm": percentile(raw_error, 50), "raw_best_within_10mm": float(np.mean(raw_error <= 10)),

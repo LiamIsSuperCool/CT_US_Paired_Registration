@@ -27,6 +27,20 @@ Options added for scripts/pilot_v2.py (all off by default, so earlier runs repla
     stays on the same physical point. (TRUSTED probes point head-ward in 36 kidneys and foot-ward
     in 23, so both directions must be learned.)
   - beta, cutoff_cells: shape of the soft target (loss.soft_targets).
+  - crop, band_cells, origin_step: crop geometry for a network with a wider view
+    (networks.WideDescriptorModel: 288^3 crops, 11 cells dropped at inner faces, origins on
+    multiples of 16). Defaults: 224, 4, 8, as described below.
+  - distractor_min_sink_rows: a distractor crop must also leave at least this many in-fan US
+    cells OUTSIDE the crop (these get the sink target). Default 0 = the old rule (no matched row
+    is enough). Needed for 288^3 crops: they cover most of the CT, so under the old rule a
+    "distractor" usually just had the frame in its dropped band (rows ignored, nothing learned
+    about the sink): about 2 sink rows per example instead of 20.
+
+Option added for scripts/pilot_v3_varied.py (off by default, earlier runs replay unchanged):
+  - frames_dir: the folder the US frames come from. Default: Data/frames_v1 (the fixed sweep of
+    11 parallel planes). VARIED_FRAMES = Data/frames_varied holds many random planes per kidney
+    (random tilt, roll and shift; scripts/build_frames_varied.py), in the same file format. The
+    plane is drawn uniformly from however many frames the kidney's file holds (11 for the sweep).
 
 Crop origins are multiples of 8, so crop cell (i, j, k) is whole-CT cell (i, j, k) + origin / 8.
 
@@ -49,6 +63,7 @@ from ctus.markova import loss as L
 from ctus.markova import networks as n
 
 FRAMES = g.PROJECT_ROOT / "Data" / "frames_v1"
+VARIED_FRAMES = g.PROJECT_ROOT / "Data" / "frames_varied"      # scripts/build_frames_varied.py
 CROP = 224
 BAND_CELLS = 4
 POSITIVE_SHARE = 0.75
@@ -104,34 +119,34 @@ def us_cell_frame_coordinates(size=128, pixel_mm=1.25):
 
 
 @lru_cache(maxsize=64)
-def _kidney_data(kidney):
-    frames = np.load(FRAMES / f"{kidney}.npz")
-    kidney_path = FRAMES / f"{kidney}_kidney.npz"
+def _kidney_data(kidney, frames_dir=FRAMES):
+    frames = np.load(frames_dir / f"{kidney}.npz")
+    kidney_path = frames_dir / f"{kidney}_kidney.npz"
     kidney_pixels = np.load(kidney_path)["kidney"] if kidney_path.exists() else None
     reference = g.reference_transform(kidney)
     pelvis = g.ct_landmarks(kidney)[g.PELVIS]
     return {key: frames[key] for key in frames.files}, kidney_pixels, reference, pelvis
 
 
-def highest_origin(shape):
+def highest_origin(shape, crop=CROP, step=CELL):
     """
     Largest crop origin per axis: the smallest multiple of 8 whose crop reaches the far CT face (the
     crop is then cut at the face, so that face is a real CT face and its cells are kept). Rounding
     down instead (the first step-6 runs) left the last 4 cells of every far face out of all training
     crops; those never-trained cells then won wrong matches on the whole CT.
     """
-    return -(-np.maximum(np.asarray(shape) - CROP, 0) // CELL) * CELL
+    return -(-np.maximum(np.asarray(shape) - crop, 0) // step) * step
 
 
-def kept_cells(origin, shape):
+def kept_cells(origin, shape, crop=CROP, band_cells=BAND_CELLS):
     """
     Whole-CT cell index range [low, high) per axis of the cells a crop at `origin` may use.
     A face at the CT boundary keeps its cells; a face inside the CT drops BAND_CELLS cells.
     """
     origin, shape = np.asarray(origin), np.asarray(shape)
-    end = np.minimum(origin + CROP, shape)
-    low = np.where(origin > 0, origin // CELL + BAND_CELLS, 0)
-    high = np.where(end < shape, end // CELL - BAND_CELLS, shape // CELL)
+    end = np.minimum(origin + crop, shape)
+    low = np.where(origin > 0, origin // CELL + band_cells, 0)
+    high = np.where(end < shape, end // CELL - band_cells, shape // CELL)
     return low, high
 
 
@@ -143,7 +158,13 @@ def crop_descriptors(descriptors, example):
 
 
 class TrainingSampler:
-    def __init__(self, kidneys, seed, flip_share=0.0, beta=L.BETA_PER_CELL, cutoff_cells=None):
+    def __init__(self, kidneys, seed, flip_share=0.0, beta=L.BETA_PER_CELL, cutoff_cells=None,
+                 crop=CROP, band_cells=BAND_CELLS, origin_step=CELL, distractor_min_sink_rows=0,
+                 frames_dir=FRAMES):
+        self.distractor_min_sink_rows = distractor_min_sink_rows
+        self.frames_dir = frames_dir
+        assert crop % CELL == 0 and origin_step % CELL == 0, "crop size and origin step must be whole cells"
+        self.crop, self.band_cells, self.origin_step = crop, band_cells, origin_step
         self.kidneys = list(kidneys)
         self.seed = seed
         self.fallbacks = 0
@@ -154,14 +175,15 @@ class TrainingSampler:
     def __call__(self, step):
         rng = np.random.default_rng([self.seed, step])
         kidney = self.kidneys[rng.integers(len(self.kidneys))]
-        plane = int(rng.integers(11))
+        # 11 for the fixed sweep (the same draw as before), more for the varied frames
+        plane = int(rng.integers(len(_kidney_data(kidney, self.frames_dir)[0]["images"])))
         kind = "positive" if rng.random() < POSITIVE_SHARE else "distractor"
         # the extra draw happens only when flipping is switched on, so old runs replay exactly
         flip = self.flip_share > 0 and rng.random() < self.flip_share
         return self.example(kidney, plane, kind, rng, flip=flip)
 
     def example(self, kidney, plane, kind, rng, jitter_mm=JITTER_MM, augment=True, flip=False):
-        frames, kidney_pixels, reference, pelvis = _kidney_data(kidney)
+        frames, kidney_pixels, reference, pelvis = _kidney_data(kidney, self.frames_dir)
         image, valid = frames["images"][plane], frames["valid"][plane]
         if kidney_pixels is None:
             raise FileNotFoundError(f"run scripts/build_training_targets.py first ({kidney}_kidney.npz missing)")
@@ -179,22 +201,31 @@ class TrainingSampler:
         mapped_world = g.apply(to_ct, us_cell_frame_coordinates()[in_fan])
         mapped_grid = g.apply(np.linalg.inv(affine), mapped_world)
 
-        highest = highest_origin(shape)
+        crop_size, step = self.crop, self.origin_step
+        highest = highest_origin(shape, crop_size, step)
 
         def snapped(origin):
-            return np.clip(np.floor(origin / CELL) * CELL, 0, highest).astype(int)
+            return np.clip(np.floor(origin / step) * step, 0, highest).astype(int)
 
         def targets(origin):
-            low, high = kept_cells(origin, shape)
-            crop_voxels = np.minimum(origin + CROP, shape) - origin
+            low, high = kept_cells(origin, shape, crop_size, self.band_cells)
+            crop_voxels = np.minimum(origin + crop_size, shape) - origin
             return L.soft_targets(mapped_grid - origin, low - origin // CELL, high - low, crop_voxels,
                                   beta=self.beta, cutoff_cells=self.cutoff_cells)
 
         origin = None
         if kind == "distractor":
             for _ in range(50):
-                candidate = snapped(rng.uniform(0, highest + CELL))
-                if not targets(candidate)[1].any():
+                candidate = snapped(rng.uniform(0, highest + step))
+                if self.distractor_min_sink_rows:                # stricter rule (wide recipe)
+                    low, high = kept_cells(candidate, shape, crop_size, self.band_cells)
+                    crop_voxels = np.minimum(candidate + crop_size, shape) - candidate
+                    matched_rows, sink_rows = L.row_status(mapped_grid - candidate, low - candidate // CELL,
+                                                           high - low, crop_voxels)
+                    accept = not matched_rows.any() and sink_rows.sum() >= self.distractor_min_sink_rows
+                else:
+                    accept = not targets(candidate)[1].any()
+                if accept:
                     origin = candidate
                     break
             if origin is None:
@@ -204,12 +235,13 @@ class TrainingSampler:
             pelvis_grid = g.apply(np.linalg.inv(affine), [pelvis])[0]
             for _ in range(20):
                 jitter = rng.uniform(-jitter_mm, jitter_mm, 3) / g.CT_SPACING_MM
-                origin = snapped(pelvis_grid + jitter - CROP / 2)
+                origin = snapped(pelvis_grid + jitter - crop_size / 2)
                 if targets(origin)[1].any() or not in_fan.any():
                     break
         weights, matched, sink = targets(origin)
-        low, high = kept_cells(origin, shape)
-        crop = n.normalise_ct(volume[origin[0]:origin[0] + CROP, origin[1]:origin[1] + CROP, origin[2]:origin[2] + CROP])
+        low, high = kept_cells(origin, shape, crop_size, self.band_cells)
+        crop = n.normalise_ct(volume[origin[0]:origin[0] + crop_size, origin[1]:origin[1] + crop_size,
+                                     origin[2]:origin[2] + crop_size])
         us = n.normalise_us(image, valid)
         if augment:
             us = np.where(valid, us + rng.uniform(0, US_NOISE_MAX) * rng.standard_normal(us.shape, np.float32), 0).astype(np.float32)

@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CT–US kidney registration, explained (English + Persian)</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm 16mm 15mm; }
+  :root { --ink:#1f1f1f; --muted:#5a5a5a; --blue:#2a78d6; --orange:#eb6834; --aqua:#1baf7a; --line:#dcdcdc; --soft:#f4f7fb; --softfa:#fbf6f2; }
+  body { background:#fff; color:var(--ink); font-family: "DejaVu Sans", Arial, sans-serif; font-size:10.5pt; line-height:1.5; margin:0; }
+  h1 { font-size:22pt; margin:0 0 4pt; line-height:1.25; }
+  h2 { display:flow-root; font-size:15pt; margin:22pt 0 8pt; padding-bottom:4pt; border-bottom:2px solid var(--blue); break-after:avoid; }
+  h2 .fa { float:right; font-family:"Noto Sans Arabic","Noto Naskh Arabic",sans-serif; direction:rtl; }
+  h3 { display:flow-root; font-size:12pt; margin:14pt 0 6pt; break-after:avoid; color:var(--blue); }
+  h3 .fa { float:right; font-family:"Noto Sans Arabic",sans-serif; direction:rtl; }
+  .en, .fa-block { padding:8pt 11pt; border-radius:6px; margin:6pt 0; break-inside:avoid; }
+  .en { background:var(--soft); border-left:4px solid var(--blue); }
+  .fa-block { background:var(--softfa); border-right:4px solid var(--orange); direction:rtl; text-align:right;
+              font-family:"Noto Sans Arabic","Noto Naskh Arabic",sans-serif; font-size:11pt; line-height:1.85; }
+  .tag { font-size:8pt; font-weight:bold; letter-spacing:.5px; color:var(--muted); display:block; margin-bottom:2pt; }
+  p { margin:4pt 0; }
+  ul, ol { margin:4pt 0; padding-inline-start:18pt; }
+  li { margin:2pt 0; }
+  table { border-collapse:collapse; width:100%; margin:6pt 0; font-size:9.5pt; break-inside:avoid; }
+  th, td { border:1px solid var(--line); padding:4pt 6pt; vertical-align:top; }
+  th { background:#eef1f5; text-align:left; }
+  td.fa, th.fa { direction:rtl; text-align:right; font-family:"Noto Sans Arabic",sans-serif; font-size:10pt; }
+  figure { margin:10pt 0; break-inside:avoid; text-align:center; }
+  figure img { max-width:100%; max-height:95mm; } figure img.tall { max-height:130mm; }
+  figcaption { font-size:9pt; color:var(--muted); text-align:left; margin-top:4pt; }
+  figcaption .fa { display:block; direction:rtl; text-align:right; font-family:"Noto Sans Arabic",sans-serif; font-size:9.5pt; margin-top:2pt; }
+  .big { font-size:13pt; font-weight:bold; }
+  .box { border:1.5px solid var(--blue); border-radius:8px; padding:8pt 11pt; margin:8pt 0; break-inside:avoid; }
+  .pipeline { display:flex; gap:6pt; margin:8pt 0; break-inside:avoid; }
+  .pipeline div { flex:1; border:1.5px solid var(--blue); border-radius:8px; padding:6pt 8pt; font-size:9pt; background:#fff; }
+  .pipeline b { color:var(--blue); display:block; font-size:10pt; }
+  .pipeline .fa { display:block; direction:rtl; text-align:right; font-family:"Noto Sans Arabic",sans-serif; font-size:9.5pt; margin-top:4pt; border-top:1px dashed var(--line); padding-top:3pt; }
+  .cover { border-bottom:3px solid var(--blue); padding-bottom:10pt; margin-bottom:6pt; }
+  .cover .fa { direction:rtl; text-align:right; font-family:"Noto Sans Arabic",sans-serif; font-size:16pt; font-weight:bold; margin-top:4pt; }
+  .muted { color:var(--muted); font-size:9.5pt; }
+  .pb { break-before:page; }
+  .ok { color:var(--aqua); font-weight:bold; } .bad { color:var(--orange); font-weight:bold; }
+  code { font-family:"DejaVu Sans Mono",monospace; font-size:9pt; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <h1>Learning to register kidney ultrasound to CT — explained simply</h1>
+  <div class="fa">ثبت تصویر سونوگرافی کلیه روی سی‌تی با یادگیری عمیق — به زبان ساده</div>
+  <p class="muted">Rebuild of Markova et al. 2022 on the TRUSTED dataset · 25 Nov – 1 Dec 2026 · English and Persian side by side. Every section is written twice: first in English (blue), then in Persian (orange).</p>
+</div>
+
+<div class="en"><span class="tag">HOW TO READ THIS</span>
+<p>This document assumes you know nothing about the topic. Read it from the top. Section 5 explains the most important idea for understanding the results: <b>what "25° and 25 mm" means</b>. Numbers are written with normal digits (0–9) in both languages so they match the figures.</p></div>
+<div class="fa-block"><span class="tag">چطور این متن را بخوانیم</span>
+<p>این متن فرض می‌کند شما هیچ چیزی دربارهٔ این موضوع نمی‌دانید. از اول بخوانید. بخش ۵ مهم‌ترین ایده برای فهمیدن نتایج را توضیح می‌دهد: <b>«۲۵ درجه و ۲۵ میلی‌متر» یعنی چه</b>. عددها در هر دو زبان با رقم لاتین (0 تا 9) نوشته شده‌اند تا با شکل‌ها یکی باشند.</p></div>
+
+<!-- ============================================================ -->
+<h2>1. The problem <span class="fa">۱. مسئله چیست؟</span></h2>
+
+<div class="en"><span class="tag">ENGLISH</span>
+<ul>
+<li>A <b>CT scan</b> is a 3D X-ray picture of the whole belly. It is sharp and shows both kidneys, the spine, the liver and the spleen. It is taken <i>before</i> a procedure.</li>
+<li>An <b>ultrasound (US)</b> image is a live, flat 2D slice from a hand-held probe. It is noisy, shows only a small area (about 10–15 cm) and has no labels saying where in the body it is.</li>
+<li>During a kidney procedure (for example a biopsy or a needle insertion), the doctor watches the ultrasound but would like to see the clear CT at the same place.</li>
+<li>To do that, a computer must find <b>where the ultrasound slice sits inside the CT</b>: its position and its angle. This is called <b>registration</b>.</li>
+</ul>
+<p class="big">Our question: can a neural network learn to do this registration automatically, without anyone clicking landmarks?</p>
+</div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<ul>
+<li><b>سی‌تی اسکن (CT)</b> یک تصویر سه‌بعدی اشعهٔ ایکس از کل شکم است. واضح است و هر دو کلیه، ستون فقرات، کبد و طحال را نشان می‌دهد. <i>قبل</i> از عمل گرفته می‌شود.</li>
+<li><b>سونوگرافی (US)</b> یک برش صاف و دوبعدی و زنده است که با یک پروب دستی گرفته می‌شود. نویز زیادی دارد، فقط یک ناحیهٔ کوچک (حدود 10 تا 15 سانتی‌متر) را نشان می‌دهد و هیچ برچسبی ندارد که بگوید کجای بدن است.</li>
+<li>در حین عمل روی کلیه (مثلاً نمونه‌برداری یا وارد کردن سوزن)، پزشک تصویر سونوگرافی را می‌بیند ولی دوست دارد تصویر واضح سی‌تی را هم در همان نقطه ببیند.</li>
+<li>برای این کار، کامپیوتر باید پیدا کند که <b>برش سونوگرافی دقیقاً کجای سی‌تی قرار دارد</b>: مکانش و زاویه‌اش. به این کار <b>ثبت تصویر (registration)</b> می‌گویند.</li>
+</ul>
+<p class="big">سؤال ما: آیا یک شبکهٔ عصبی می‌تواند یاد بگیرد این کار را خودکار انجام دهد، بدون اینکه کسی نقطه‌های راهنما (لندمارک) را دستی مشخص کند؟</p>
+</div>
+
+<!-- ============================================================ -->
+<h2>2. Words you need <span class="fa">۲. واژه‌هایی که لازم دارید</span></h2>
+<table>
+<tr><th style="width:17%">Word</th><th style="width:40%">Meaning (English)</th><th class="fa" style="width:43%">معنی (فارسی)</th></tr>
+<tr><td><b>Registration</b></td><td>Finding where one image sits inside another.</td><td class="fa">پیدا کردن جای یک تصویر داخل تصویر دیگر (ثبت تصویر).</td></tr>
+<tr><td><b>Pose</b></td><td>The answer of registration: a <b>position</b> (mm) + a <b>rotation</b> (degrees).</td><td class="fa">جواب ثبت تصویر: یک <b>مکان</b> (میلی‌متر) + یک <b>چرخش</b> (درجه). به آن «پوز» می‌گوییم.</td></tr>
+<tr><td><b>Frame</b></td><td>One 2D ultrasound image (one slice).</td><td class="fa">یک تصویر دوبعدی سونوگرافی (یک برش). «فریم».</td></tr>
+<tr><td><b>Voxel</b></td><td>A 3D pixel. Here each voxel is 1.25 mm wide.</td><td class="fa">پیکسل سه‌بعدی. اینجا هر وکسل 1.25 میلی‌متر است.</td></tr>
+<tr><td><b>Cell</b></td><td>A small 10 mm block (8 × 8 voxels in US, 8 × 8 × 8 in CT). The method works on cells, not single pixels.</td><td class="fa">یک بلوک کوچک 10 میلی‌متری (8×8 وکسل در سونوگرافی، 8×8×8 در سی‌تی). روش روی سلول‌ها کار می‌کند، نه روی تک پیکسل‌ها.</td></tr>
+<tr><td><b>Descriptor</b></td><td>A list of 32 numbers the network computes for each cell, like a fingerprint of what that cell looks like.</td><td class="fa">فهرستی از 32 عدد که شبکه برای هر سلول حساب می‌کند؛ مثل «اثر انگشت» ظاهر آن سلول. «توصیف‌گر».</td></tr>
+<tr><td><b>Match</b></td><td>A pair (US cell, CT cell) that the network thinks show the same spot in the body.</td><td class="fa">یک جفت (سلول سونوگرافی، سلول سی‌تی) که شبکه فکر می‌کند یک نقطهٔ یکسان از بدن را نشان می‌دهند. «تطابق».</td></tr>
+<tr><td><b>Sink</b></td><td>An extra "no match" option. A US cell can choose it when nothing in the CT fits (e.g. noise, outside the CT).</td><td class="fa">یک گزینهٔ اضافهٔ «تطابقی ندارم». اگر هیچ جای سی‌تی مناسب نباشد، سلول سونوگرافی این را انتخاب می‌کند. «سینک».</td></tr>
+<tr><td><b>RANSAC</b></td><td>A robust method that takes many matches (some wrong) and finds the one pose most of them agree on.</td><td class="fa">روشی مقاوم که از بین تعداد زیادی تطابق (که بعضی غلط‌اند) پوزی را پیدا می‌کند که بیشترشان با آن موافق‌اند.</td></tr>
+<tr><td><b>Training</b></td><td>Showing the network many examples with the right answer, so it adjusts its numbers (weights).</td><td class="fa">نشان دادن مثال‌های زیاد با جواب درست به شبکه تا عددهای داخلی‌اش (وزن‌ها) را تنظیم کند. «آموزش».</td></tr>
+<tr><td><b>Held out / test</b></td><td>Patients the network never saw during training. Only these show if it works on <i>new</i> people.</td><td class="fa">بیمارانی که شبکه در آموزش هرگز ندیده. فقط این‌ها نشان می‌دهند که روی آدم‌های <i>جدید</i> کار می‌کند یا نه.</td></tr>
+<tr><td><b>Overfitting / memorising</b></td><td>The network learns the training patients by heart but does not learn the general rule.</td><td class="fa">شبکه بیماران آموزشی را «حفظ» می‌کند ولی قانون کلی را یاد نمی‌گیرد. «بیش‌برازش».</td></tr>
+<tr><td><b>Median</b></td><td>The middle value: half of the results are below it, half above.</td><td class="fa">مقدار وسط: نیمی از نتایج کمتر و نیمی بیشتر از آن هستند. «میانه».</td></tr>
+<tr><td><b>Update / step (e.g. 30k)</b></td><td>One small learning step. 30k = 30,000 steps.</td><td class="fa">یک قدم کوچک یادگیری. 30k یعنی 30,000 قدم.</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 class="pb">3. The method we copied (Markova et al. 2022) <span class="fa">۳. روشی که بازسازی کردیم</span></h2>
+
+<div class="pipeline">
+  <div><b>1 · Cut into cells</b>US frame and CT are split into 10 mm cells.<span class="fa">۱. برش به سلول‌ها: تصویر سونوگرافی و سی‌تی به سلول‌های 10 میلی‌متری تقسیم می‌شوند.</span></div>
+  <div><b>2 · Describe</b>Two small networks give every cell a 32-number descriptor (one network for US, one for CT).<span class="fa">۲. توصیف: دو شبکهٔ کوچک به هر سلول یک توصیف‌گر 32 عددی می‌دهند (یکی برای سونوگرافی، یکی برای سی‌تی).</span></div>
+  <div><b>3 · Match</b>Compare every US cell with every CT cell; keep confident pairs; "no match" (sink) allowed.<span class="fa">۳. تطابق: هر سلول سونوگرافی با همهٔ سلول‌های سی‌تی مقایسه می‌شود؛ جفت‌های مطمئن نگه داشته می‌شوند؛ گزینهٔ «تطابق ندارم» هم هست.</span></div>
+  <div><b>4 · Pose</b>RANSAC turns the matches into one rotation + position.<span class="fa">۴. پوز: RANSAC تطابق‌ها را به یک چرخش + مکان تبدیل می‌کند.</span></div>
+</div>
+
+<div class="en"><span class="tag">ENGLISH — step by step</span>
+<ol>
+<li><b>Cells.</b> Working with 10 mm blocks instead of single pixels makes the problem smaller and less noisy. Cost: the answer can only be as precise as about one cell (we measured the limit: ~5 mm).</li>
+<li><b>Descriptors.</b> The networks learn to give the <i>same</i> 32 numbers to a US cell and the CT cell at the same spot in the body, even though the two images look very different.</li>
+<li><b>Matching with a dual softmax.</b> We multiply descriptors to get a score for every (US cell, CT cell) pair. "Dual softmax" turns scores into probabilities in both directions: the US cell must prefer this CT cell <i>and</i> the CT cell must prefer this US cell. Only then is the pair a match. The <b>sink</b> is an extra column meaning "no match"; its strength (alpha) is learned.</li>
+<li><b>RANSAC.</b> Many matches are wrong. RANSAC repeatedly picks 3 random matches, computes a pose from them, and counts how many other matches agree. The pose with the most agreement wins.</li>
+</ol>
+<p><b>How the network learns (the loss).</b> For training we know the true pose, so we know for every US cell which CT cell is correct. The loss rewards high probability on that cell. In the paper the target is "soft": nearby cells get a bit of credit too. The parameter <b>beta</b> controls how quickly the credit falls with distance (beta 1 = blurry target, beta 2 = sharper target).</p>
+</div>
+<div class="fa-block"><span class="tag">فارسی — قدم به قدم</span>
+<ol>
+<li><b>سلول‌ها.</b> کار کردن با بلوک‌های 10 میلی‌متری به‌جای تک پیکسل، مسئله را کوچک‌تر و کم‌نویزتر می‌کند. هزینه‌اش: دقت جواب حداکثر در حد یک سلول است (حد آن را اندازه گرفتیم: حدود 5 میلی‌متر).</li>
+<li><b>توصیف‌گرها.</b> شبکه‌ها یاد می‌گیرند به یک سلول سونوگرافی و سلول سی‌تی در همان نقطهٔ بدن، <i>همان</i> 32 عدد را بدهند، با اینکه این دو تصویر خیلی متفاوت به نظر می‌رسند.</li>
+<li><b>تطابق با «سافت‌مکس دوطرفه» (dual softmax).</b> توصیف‌گرها را در هم ضرب می‌کنیم تا برای هر جفت (سلول سونوگرافی، سلول سی‌تی) یک امتیاز بگیریم. سافت‌مکس دوطرفه امتیازها را در هر دو جهت به احتمال تبدیل می‌کند: سلول سونوگرافی باید این سلول سی‌تی را ترجیح بدهد <i>و</i> سلول سی‌تی هم باید این سلول سونوگرافی را ترجیح بدهد. فقط آن موقع جفت، تطابق حساب می‌شود. <b>سینک</b> یک ستون اضافه به معنی «تطابق ندارم» است و قدرتش (alpha) یاد گرفته می‌شود.</li>
+<li><b>RANSAC.</b> خیلی از تطابق‌ها غلط‌اند. RANSAC بارها 3 تطابق تصادفی برمی‌دارد، از آن‌ها یک پوز حساب می‌کند و می‌شمارد چند تطابق دیگر با آن موافق‌اند. پوزی که بیشترین موافق را دارد برنده است.</li>
+</ol>
+<p><b>شبکه چطور یاد می‌گیرد (تابع هزینه).</b> در آموزش، پوز واقعی را می‌دانیم، پس برای هر سلول سونوگرافی می‌دانیم کدام سلول سی‌تی درست است. تابع هزینه به احتمال بالا روی آن سلول پاداش می‌دهد. در مقاله، هدف «نرم» است: سلول‌های نزدیک هم کمی امتیاز می‌گیرند. پارامتر <b>beta</b> تعیین می‌کند امتیاز با فاصله چقدر سریع کم شود (beta 1 = هدف تار، beta 2 = هدف تیزتر).</p>
+</div>
+
+<!-- ============================================================ -->
+<h2>4. The data and how we split it <span class="fa">۴. داده‌ها و تقسیم آن‌ها</span></h2>
+
+<div class="en"><span class="tag">ENGLISH</span>
+<ul>
+<li><b>TRUSTED dataset:</b> 39 patients, 59 kidneys. Each kidney has a CT and a 3D ultrasound volume, plus landmarks that give the true pose.</li>
+<li>From each 3D ultrasound we cut <b>11 parallel 2D frames</b>, 5 mm apart (Figure 1). These are our "ultrasound images".</li>
+<li><b>Split</b> (so we can test on people the network never saw):
+  <ul><li><b>Training:</b> 28 patients (42 kidneys).</li>
+  <li><b>Held out (for tuning):</b> 5 kidneys of 4 other patients. We looked at these while choosing recipes.</li>
+  <li><b>Final test (fold 1):</b> 12 kidneys of 7 patients, never looked at, evaluated <b>only once</b> at the end.</li>
+  <li><b>Training reference:</b> 2 training kidneys (510L, 755L) used to check that training works.</li></ul></li>
+</ul></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<ul>
+<li><b>دیتاست TRUSTED:</b> 39 بیمار، 59 کلیه. هر کلیه یک سی‌تی و یک حجم سه‌بعدی سونوگرافی دارد، به‌علاوهٔ لندمارک‌هایی که پوز واقعی را می‌دهند.</li>
+<li>از هر سونوگرافی سه‌بعدی، <b>11 برش دوبعدی موازی</b> با فاصلهٔ 5 میلی‌متر بریدیم (شکل 1). این‌ها «تصاویر سونوگرافی» ما هستند.</li>
+<li><b>تقسیم‌بندی</b> (تا روی آدم‌هایی که شبکه ندیده تست کنیم):
+  <ul><li><b>آموزش:</b> 28 بیمار (42 کلیه).</li>
+  <li><b>کنار گذاشته (برای تنظیم):</b> 5 کلیه از 4 بیمار دیگر. موقع انتخاب روش به این‌ها نگاه می‌کردیم.</li>
+  <li><b>تست نهایی (fold 1):</b> 12 کلیه از 7 بیمار که هرگز به آن‌ها نگاه نکردیم و <b>فقط یک بار</b> در آخر ارزیابی شدند.</li>
+  <li><b>مرجع آموزش:</b> 2 کلیهٔ آموزشی (510L و 755L) برای اینکه ببینیم آموزش درست کار می‌کند.</li></ul></li>
+</ul></div>
+
+<figure><img src="figures/fig1_us_frames.png">
+<figcaption>Figure 1. Three of the 11 frames cut from one kidney's 3D ultrasound (orange = kidney outline, only for checking), and the 16 × 16 grid of 10 mm cells. Green cells are inside the ultrasound fan and are used.
+<span class="fa">شکل 1. سه تا از 11 برشی که از سونوگرافی سه‌بعدی یک کلیه بریده شده (نارنجی = مرز کلیه، فقط برای بررسی) و شبکهٔ 16×16 سلول‌های 10 میلی‌متری. سلول‌های سبز داخل بادبزن سونوگرافی هستند و استفاده می‌شوند.</span></figcaption></figure>
+
+<!-- ============================================================ -->
+<h2 class="pb">5. How we measure success: "25° and 25 mm" <span class="fa">۵. موفقیت را چطور می‌سنجیم؟</span></h2>
+
+<h3>5.1 The two errors <span class="fa">۵.۱ دو نوع خطا</span></h3>
+<div class="en"><span class="tag">ENGLISH</span>
+<p>The model's answer (the pose) has two parts, so we measure two errors against the true pose:</p>
+<ul>
+<li><b>Translation error, in millimetres (mm):</b> the distance between the centre of the frame where the model put it and the centre where it really is. 0 mm = perfect. 25 mm = 2.5 cm, about the width of a thumb.</li>
+<li><b>Rotation error, in degrees (°):</b> how much you must turn the model's frame to line it up with the true one. 0° = perfect, 90° = at a right angle, 180° = upside down. For comparison, a completely random guess is off by 132° in the median.</li>
+</ul></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p>جواب مدل (پوز) دو بخش دارد، پس دو خطا را نسبت به پوز واقعی اندازه می‌گیریم:</p>
+<ul>
+<li><b>خطای جابه‌جایی، به میلی‌متر:</b> فاصلهٔ بین مرکز فریمی که مدل گذاشته و مرکز جای واقعی‌اش. 0 میلی‌متر = عالی. 25 میلی‌متر = 2.5 سانتی‌متر، تقریباً پهنای یک انگشت شست.</li>
+<li><b>خطای چرخش، به درجه:</b> فریم مدل را چند درجه باید بچرخانیم تا روی فریم واقعی بیفتد. 0 درجه = عالی، 90 درجه = عمود، 180 درجه = وارونه. برای مقایسه: یک حدس کاملاً تصادفی به‌طور میانه 132 درجه خطا دارد.</li>
+</ul></div>
+
+<h3>5.2 The 25/25 rule <span class="fa">۵.۲ قانون ۲۵/۲۵</span></h3>
+<div class="box">
+<p class="big">A frame is a <span class="ok">success</span> only if rotation error &lt; 25° <u>and</u> translation error &lt; 25 mm. If either one is bigger, it is a <span class="bad">failure</span>.</p>
+<p style="direction:rtl;text-align:right;font-family:'Noto Sans Arabic',sans-serif;font-size:12.5pt;font-weight:bold">یک فریم فقط وقتی <span class="ok">موفق</span> است که خطای چرخش کمتر از 25 درجه <u>و</u> خطای جابه‌جایی کمتر از 25 میلی‌متر باشد. اگر حتی یکی بیشتر باشد، <span class="bad">شکست</span> است.</p>
+</div>
+
+<figure><img class="tall" src="figures/fig9_pose_error.png">
+<figcaption>Figure 9. Five example answers. Dashed green = where the frame really is; solid = the model's answer; the square marks the probe side. A and B are inside 25/25 (success). C fails because the angle is too big, D because it is too far away, E because it is upside down — even though its centre is perfect.
+<span class="fa">شکل 9. پنج جواب نمونه. خط‌چین سبز = جای واقعی فریم؛ خط پررنگ = جواب مدل؛ مربع = سمت پروب. A و B داخل ۲۵/۲۵ هستند (موفق). C شکست می‌خورد چون زاویه خیلی زیاد است، D چون خیلی دور است، و E چون وارونه است — با اینکه مرکزش کاملاً درست است.</span></figcaption></figure>
+
+<div class="en"><span class="tag">ENGLISH — why 25/25?</span>
+<p>The paper uses 25/25 to judge the <b>first, rough guess</b>. In a real system a second, fine-tuning step (refinement) then makes the answer precise. A fine-tuning step can usually fix a start inside 25/25, but not a start that is 45° or 60° off. So 25/25 means "close enough to finish the job".</p>
+<p><b>Everyday picture:</b> putting a photo back in an album. 25 mm = right page, slightly off-centre. 25° = a bit crooked, but not sideways or upside down.</p></div>
+<div class="fa-block"><span class="tag">فارسی — چرا ۲۵/۲۵؟</span>
+<p>مقاله از ۲۵/۲۵ برای قضاوت دربارهٔ <b>حدس اولیه و تقریبی</b> استفاده می‌کند. در یک سیستم واقعی، بعد از آن یک مرحلهٔ دوم (تنظیم دقیق یا refinement) جواب را دقیق می‌کند. تنظیم دقیق معمولاً می‌تواند شروعی را که داخل ۲۵/۲۵ است درست کند، ولی شروعی که 45 یا 60 درجه خطا دارد را نه. پس ۲۵/۲۵ یعنی «آن‌قدر نزدیک که بشود کار را تمام کرد».</p>
+<p><b>مثال روزمره:</b> گذاشتن یک عکس سر جایش در آلبوم. 25 میلی‌متر = صفحهٔ درست، کمی جابه‌جا. 25 درجه = کمی کج، ولی نه افقی و نه وارونه.</p></div>
+
+<h3>5.3 Other numbers you will see <span class="fa">۵.۳ عددهای دیگری که می‌بینید</span></h3>
+<table>
+<tr><th style="width:20%">Term</th><th style="width:40%">English</th><th class="fa" style="width:40%">فارسی</th></tr>
+<tr><td><b>"11% within 25/25"</b></td><td>11 out of every 100 frames were a success.</td><td class="fa">از هر 100 فریم، 11 فریم موفق بودند.</td></tr>
+<tr><td><b>Single frame</b></td><td>One pose from one frame alone (harder).</td><td class="fa">یک پوز فقط از روی یک فریم (سخت‌تر). «تک‌فریمی».</td></tr>
+<tr><td><b>Multi frame</b></td><td>One pose per kidney using all 11 frames together (easier; the paper also reports this). "2/12 kidneys" = 2 of 12 kidneys were a success.</td><td class="fa">یک پوز برای هر کلیه با استفاده از هر 11 فریم با هم (آسان‌تر؛ مقاله هم این را گزارش می‌کند). «2/12 کلیه» یعنی 2 کلیه از 12 کلیه موفق بودند. «چندفریمی».</td></tr>
+<tr><td><b>Median rotation 38°</b></td><td>Half of the answers were turned less than 38°, half more.</td><td class="fa">نیمی از جواب‌ها کمتر از 38 درجه و نیمی بیشتر چرخش داشتند.</td></tr>
+<tr><td><b>Constant guess (baseline)</b></td><td>A "dumb" answer that never looks at the images: always the average orientation of kidneys on that side (left/right) from other patients. A useful model must beat it. Its median error: 51° over all kidneys, 121° on the 5 held-out kidneys, 45° on the final test.</td><td class="fa">یک جواب «ساده» که اصلاً به تصویر نگاه نمی‌کند: همیشه میانگین جهت کلیه‌های همان سمت (چپ/راست) در بیماران دیگر. یک مدل مفید باید از آن بهتر باشد. خطای میانهٔ آن: 51 درجه روی همهٔ کلیه‌ها، 121 درجه روی 5 کلیهٔ کنار گذاشته، 45 درجه روی تست نهایی. «حدس ثابت».</td></tr>
+<tr><td><b>Whole CT / side prior</b></td><td>Whole CT: search every CT cell. Side prior: search only the half of the body where the scanned kidney is (we know left or right). The paper does not use the side prior, so we report both.</td><td class="fa">کل سی‌تی: همهٔ سلول‌های سی‌تی جست‌وجو می‌شوند. «پیش‌فرض سمت» (side prior): فقط نیمهٔ بدن که کلیهٔ اسکن‌شده در آن است جست‌وجو می‌شود (می‌دانیم چپ است یا راست). مقاله از این استفاده نمی‌کند، پس هر دو را گزارش می‌کنیم.</td></tr>
+<tr><td><b>Best cell within 10 mm</b></td><td>How often the single top-scoring CT cell is within 10 mm of the truth: how "sharp" the matching is.</td><td class="fa">چند درصد مواقع بهترین سلول سی‌تی (با بالاترین امتیاز) کمتر از 10 میلی‌متر از جای درست فاصله دارد: یعنی تطابق چقدر «تیز» است.</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 class="pb">6. What we did, step by step <span class="fa">۶. کارهایی که کردیم، قدم به قدم</span></h2>
+
+<h3>6.1 Is the pipeline correct? (no learning) <span class="fa">۶.۱ آیا خط لوله درست است؟</span></h3>
+<div class="en"><span class="tag">ENGLISH</span>
+<p>We gave RANSAC <b>perfect</b> matches (the true CT cell for each US cell). Result: <b>100%</b> of 3,894 frames within 10°/10 mm. So the 10 mm cells and our RANSAC are good enough; any later failure must come from the network.</p></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p>به RANSAC تطابق‌های <b>کاملاً درست</b> دادیم (سلول سی‌تی واقعی برای هر سلول سونوگرافی). نتیجه: <b>100٪</b> از 3,894 فریم داخل 10 درجه/10 میلی‌متر. پس سلول‌های 10 میلی‌متری و RANSAC ما به‌اندازهٔ کافی خوب‌اند؛ هر شکستی بعداً باید از شبکه باشد.</p></div>
+
+<h3>6.2 Can the network memorise one kidney? <span class="fa">۶.۲ آیا شبکه می‌تواند یک کلیه را حفظ کند؟</span></h3>
+<div class="en"><span class="tag">ENGLISH</span>
+<p>If a network cannot even learn one kidney it has seen, there is a bug. We trained on kidney 701R only, in 4 versions; each fixed what the previous one showed (8/11 → 7/11 → 11/11 → 11/11 frames). The final version uses the paper's exact loss: <b>all 11 frames within 10°/10 mm</b>, matches 5.2 mm from the truth. <b>Conclusion: no bug.</b></p></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p>اگر شبکه حتی نتواند یک کلیه‌ای را که دیده یاد بگیرد، یعنی باگ داریم. فقط روی کلیهٔ 701R آموزش دادیم، در 4 نسخه؛ هر نسخه مشکلی را که نسخهٔ قبلی نشان داده بود درست کرد (8/11 ← 7/11 ← 11/11 ← 11/11 فریم). نسخهٔ نهایی دقیقاً تابع هزینهٔ مقاله را دارد: <b>هر 11 فریم داخل 10 درجه/10 میلی‌متر</b>، تطابق‌ها 5.2 میلی‌متر از جای درست. <b>نتیجه: باگی نیست.</b></p></div>
+
+<h3>6.3 Pilot v1: the paper's recipe on 28 patients <span class="fa">۶.۳ مدل آزمایشی v1: دستور مقاله روی 28 بیمار</span></h3>
+<div class="en"><span class="tag">ENGLISH</span>
+<p>30,000 steps with the paper's settings. Training kidneys: <b>79%</b> of frames within 25/25. New (held-out) kidneys: <b>4%</b>, median rotation 74°. Training twice as long (60k) made it <i>worse</i> (47% / 0%). <b>Conclusion:</b> it memorises the training patients but does not learn the general rule.</p></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p>30,000 قدم با تنظیمات مقاله. کلیه‌های آموزشی: <b>79٪</b> فریم‌ها داخل ۲۵/۲۵. کلیه‌های جدید (کنار گذاشته): <b>4٪</b>، میانهٔ چرخش 74 درجه. آموزش دو برابر طولانی‌تر (60k) آن را <i>بدتر</i> کرد (47٪ / 0٪). <b>نتیجه:</b> بیماران آموزشی را حفظ می‌کند ولی قانون کلی را یاد نمی‌گیرد.</p></div>
+
+<h3>6.4 The "other kidney" problem and the side prior <span class="fa">۶.۴ مشکل «کلیهٔ دیگر» و پیش‌فرض سمت</span></h3>
+<div class="en"><span class="tag">ENGLISH</span>
+<p>Many wrong answers landed on the patient's <b>other</b> kidney (28–41% of matches). Reason: during training the network only sees CT pieces around the scanned kidney, never the other one, and up close left and right kidneys look alike. Fix at test time: find the body's midline from the CT and search only the scanned side (Figure 3). Result: the average distance error halved (61 → 30 mm), but the <b>rotation stayed wrong</b> (60°). So this was one problem, not the main one.</p></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p>خیلی از جواب‌های غلط روی کلیهٔ <b>دیگرِ</b> بیمار افتادند (28 تا 41٪ تطابق‌ها). دلیل: در آموزش، شبکه فقط تکه‌هایی از سی‌تی را می‌بیند که دور کلیهٔ اسکن‌شده‌اند و هرگز کلیهٔ دیگر را نمی‌بیند؛ و از نزدیک، کلیهٔ چپ و راست شبیه هم‌اند. راه‌حل در زمان تست: خط وسط بدن را از روی سی‌تی پیدا می‌کنیم و فقط سمت اسکن‌شده را جست‌وجو می‌کنیم (شکل 3). نتیجه: میانگین خطای فاصله نصف شد (61 ← 30 میلی‌متر)، ولی <b>چرخش هنوز غلط بود</b> (60 درجه). پس این یکی از مشکلات بود، نه مشکل اصلی.</p></div>
+<figure><img src="figures/fig3_ct_side_prior.png" style="max-height:80mm">
+<figcaption>Figure 3. A CT slice with both kidneys. For the left kidney (510L), the side prior removes the grey half, so the right kidney cannot be matched by mistake.
+<span class="fa">شکل 3. یک برش سی‌تی با هر دو کلیه. برای کلیهٔ چپ (510L)، پیش‌فرض سمت نیمهٔ خاکستری را حذف می‌کند تا کلیهٔ راست اشتباهی انتخاب نشود.</span></figcaption></figure>
+
+<h3>6.5 An independent review <span class="fa">۶.۵ یک بازبینی مستقل</span></h3>
+<div class="en"><span class="tag">ENGLISH</span>
+<p>A second reviewer checked the code and results and found five likely weaknesses: (1) the training target was too blurry (the correct cell got only 2.4% of the credit); (2) the left–right direction of the ultrasound image differs between kidneys; (3) learning was noisy (one frame per step, fixed learning rate); (4) very few views per kidney (11 parallel slices vs thousands in the paper); (5) each descriptor sees only 85 mm. The constant-guess baseline was also added here.</p></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p>یک بازبین دوم کد و نتایج را بررسی کرد و پنج ضعف احتمالی پیدا کرد: (1) هدف آموزش خیلی تار بود (سلول درست فقط 2.4٪ امتیاز می‌گرفت)؛ (2) جهت چپ–راست تصویر سونوگرافی بین کلیه‌ها فرق می‌کند؛ (3) یادگیری پرنوسان بود (یک فریم در هر قدم، نرخ یادگیری ثابت)؛ (4) تعداد نماها برای هر کلیه خیلی کم است (11 برش موازی در مقابل هزاران فریم در مقاله)؛ (5) هر توصیف‌گر فقط 85 میلی‌متر را می‌بیند. «حدس ثابت» هم در همین مرحله اضافه شد.</p></div>
+
+<h3>6.6 Pilot v2: fixing problems 1–3 (our best model) <span class="fa">۶.۶ مدل v2: رفع مشکلات ۱ تا ۳ (بهترین مدل ما)</span></h3>
+<div class="en"><span class="tag">ENGLISH</span>
+<p>Changes: sharper target (beta 2), random left–right flip of ultrasound images, 4 frames per step, and a learning rate that slowly decreases (cosine). With the side prior at 30k steps:</p>
+<ul><li>Training kidneys: <b>100%</b> within 25/25 (multi frame 7° / 2 mm).</li>
+<li>New kidneys: <b>11%</b>, median rotation <b>46°</b> — better than the constant guess for those 5 kidneys (121°), but still far from usable.</li>
+<li>Matching sharpness on new kidneys stayed at 3% during the whole run (Figure 7).</li></ul></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p>تغییرات: هدف تیزتر (beta 2)، برگرداندن تصادفی چپ–راست تصاویر سونوگرافی، 4 فریم در هر قدم، و نرخ یادگیری که آرام کم می‌شود (cosine). با پیش‌فرض سمت، در 30k قدم:</p>
+<ul><li>کلیه‌های آموزشی: <b>100٪</b> داخل ۲۵/۲۵ (چندفریمی 7 درجه / 2 میلی‌متر).</li>
+<li>کلیه‌های جدید: <b>11٪</b>، میانهٔ چرخش <b>46 درجه</b> — برای آن 5 کلیه از حدس ثابت (121 درجه) بهتر، ولی هنوز خیلی دور از قابل‌استفاده.</li>
+<li>تیزی تطابق روی کلیه‌های جدید در کل آموزش روی 3٪ ماند (شکل 7).</li></ul></div>
+<figure><img src="figures/fig7_v2_progress.png">
+<figcaption>Figure 7. Pilot v2 during training. Training kidneys (blue) keep improving; new kidneys (orange) do not.
+<span class="fa">شکل 7. مدل v2 در حین آموزش. کلیه‌های آموزشی (آبی) مدام بهتر می‌شوند؛ کلیه‌های جدید (نارنجی) نه.</span></figcaption></figure>
+
+<h3>6.7 Wide network: does seeing more anatomy help? <span class="fa">۶.۷ شبکهٔ پهن: آیا دیدن آناتومی بیشتر کمک می‌کند؟</span></h3>
+<div class="en"><span class="tag">ENGLISH</span>
+<p>Idea: if each descriptor sees 215 mm instead of 85 mm, it includes the spine, liver and spleen, which tell <i>where</i> you are and <i>which</i> kidney it is. Result after 20k steps: training kidneys almost perfect (0.3° / 1.2 mm), new kidneys <b>0%</b>, median 55°. <b>More context only made memorising faster.</b></p></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p>ایده: اگر هر توصیف‌گر به‌جای 85 میلی‌متر، 215 میلی‌متر ببیند، ستون فقرات، کبد و طحال را هم می‌بیند که نشان می‌دهند <i>کجا</i> هستیم و <i>کدام</i> کلیه است. نتیجه بعد از 20k قدم: کلیه‌های آموزشی تقریباً کامل (0.3 درجه / 1.2 میلی‌متر)، کلیه‌های جدید <b>0٪</b>، میانه 55 درجه. <b>دید بیشتر فقط حفظ کردن را سریع‌تر کرد.</b></p></div>
+
+<h3>6.8 All models on one chart <span class="fa">۶.۸ همهٔ مدل‌ها در یک نمودار</span></h3>
+<figure><img src="figures/fig6_models_summary.png">
+<figcaption>Figure 6. Blue = training kidneys, orange = new patients. Every model fits the training kidneys; none works on new patients.
+<span class="fa">شکل 6. آبی = کلیه‌های آموزشی، نارنجی = بیماران جدید. همهٔ مدل‌ها کلیه‌های آموزشی را یاد می‌گیرند؛ هیچ‌کدام روی بیماران جدید کار نمی‌کند.</span></figcaption></figure>
+
+<!-- ============================================================ -->
+<h2 class="pb">7. The final test (fold 1) <span class="fa">۷. تست نهایی</span></h2>
+<div class="en"><span class="tag">ENGLISH</span>
+<p>Because we looked at the 5 held-out kidneys many times, they are not truly "unseen" anymore. So at the end we tested the two finished models <b>once</b> on 12 kidneys of 7 patients that nobody had looked at.</p>
+<table>
+<tr><th>Result (side prior)</th><th>Pilot v2</th><th>Wide</th><th>Constant guess</th></tr>
+<tr><td>Single frames within 25/25</td><td>6%</td><td>2%</td><td>—</td></tr>
+<tr><td>Kidneys within 25/25 (multi frame)</td><td><b>2 of 12</b></td><td>1 of 12</td><td>—</td></tr>
+<tr><td>Median rotation (multi frame)</td><td><b>38°</b></td><td>39°</td><td><b>45°</b></td></tr>
+<tr><td>Kidneys where the model beats the guess</td><td>6 of 12</td><td>6 of 12</td><td>—</td></tr>
+</table>
+<p><b>Meaning:</b> no reliable registration on new patients (the paper reached 80.6% on liver). Rotation is only about as good as the "dumb" constant guess, and the model beats it on half of the kidneys — like a coin flip.</p></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p>چون به 5 کلیهٔ کنار گذاشته بارها نگاه کرده بودیم، دیگر واقعاً «ندیده» نیستند. پس در آخر، دو مدل نهایی را <b>فقط یک بار</b> روی 12 کلیه از 7 بیمار که هیچ‌کس به آن‌ها نگاه نکرده بود تست کردیم.</p>
+<ul>
+<li>فریم‌های تکی داخل ۲۵/۲۵: v2 برابر 6٪، شبکهٔ پهن 2٪.</li>
+<li>کلیه‌های موفق (چندفریمی): v2 <b>2 از 12</b>، شبکهٔ پهن 1 از 12.</li>
+<li>میانهٔ چرخش: v2 <b>38 درجه</b>، شبکهٔ پهن 39 درجه، حدس ثابت <b>45 درجه</b>.</li>
+<li>مدل فقط در 6 کلیه از 12 کلیه از حدس ثابت بهتر بود.</li>
+</ul>
+<p><b>معنی:</b> روی بیماران جدید، ثبت تصویر قابل‌اعتمادی نداریم (مقاله روی کبد به 80.6٪ رسید). چرخش تقریباً به خوبیِ همان حدس ساده است، و مدل فقط در نیمی از کلیه‌ها بهتر است — مثل شیر یا خط.</p></div>
+<figure><img src="figures/fig8_fold1_per_kidney.png">
+<figcaption>Figure 8. Final test, rotation error per kidney. Grey = the constant guess. Bars below the 25° line are successes in rotation. Bars near 170° are kidneys the model placed upside down (the left–right flip confusion).
+<span class="fa">شکل 8. تست نهایی، خطای چرخش برای هر کلیه. خاکستری = حدس ثابت. میله‌های زیر خط 25 درجه از نظر چرخش موفق‌اند. میله‌های نزدیک 170 درجه کلیه‌هایی هستند که مدل آن‌ها را وارونه گذاشته (اشتباه چپ–راست).</span></figcaption></figure>
+
+<!-- ============================================================ -->
+<h2>8. Conclusions: what we learned <span class="fa">۸. نتیجه‌گیری: چه یاد گرفتیم</span></h2>
+<div class="en"><span class="tag">ENGLISH</span>
+<ol>
+<li><b>The rebuild is correct:</b> perfect matches give perfect poses, and the network can memorise one kidney to 5 mm.</li>
+<li><b>The models learn training patients very well</b> (up to 100% within 25/25).</li>
+<li><b>They do not work on new patients:</b> at most 2 of 12 test kidneys, and rotation about equal to a constant guess.</li>
+<li><b>Every fix improved training, not new patients:</b> sharper target, flip, bigger batches, side prior, wider view.</li>
+<li><b>Most likely cause: too little variety in the training data.</b> 28 patients and only 11 parallel slices per kidney, all at the same angle, versus thousands of freehand frames from many angles in the paper. So the network memorises each patient instead of learning anatomy.</li>
+</ol>
+<div class="box"><b>One sentence:</b> A faithful rebuild of Markova et al. on TRUSTED fits the training patients almost perfectly but does not register new patients; more capacity and context did not help, which points to the training data, not the network, as the limit.</div></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<ol>
+<li><b>بازسازی درست است:</b> تطابق‌های درست، پوز درست می‌دهند و شبکه می‌تواند یک کلیه را تا دقت 5 میلی‌متر حفظ کند.</li>
+<li><b>مدل‌ها بیماران آموزشی را خیلی خوب یاد می‌گیرند</b> (تا 100٪ داخل ۲۵/۲۵).</li>
+<li><b>روی بیماران جدید کار نمی‌کنند:</b> حداکثر 2 از 12 کلیهٔ تست، و چرخش تقریباً برابر با حدس ثابت.</li>
+<li><b>هر اصلاحی فقط آموزش را بهتر کرد، نه بیماران جدید را:</b> هدف تیزتر، برگرداندن چپ–راست، دسته‌های بزرگ‌تر، پیش‌فرض سمت، دید پهن‌تر.</li>
+<li><b>محتمل‌ترین دلیل: تنوع خیلی کم در دادهٔ آموزشی.</b> 28 بیمار و فقط 11 برش موازی برای هر کلیه، همه با یک زاویه؛ در مقابل هزاران فریم آزاد از زاویه‌های مختلف در مقاله. پس شبکه هر بیمار را حفظ می‌کند به‌جای اینکه آناتومی را یاد بگیرد.</li>
+</ol>
+<div class="box" style="direction:rtl"><b>در یک جمله:</b> بازسازی دقیق روش Markova روی TRUSTED بیماران آموزشی را تقریباً کامل یاد می‌گیرد ولی روی بیماران جدید ثبت تصویر را انجام نمی‌دهد؛ ظرفیت و دید بیشتر کمکی نکرد، و این نشان می‌دهد محدودیت از دادهٔ آموزشی است، نه از شبکه.</div></div>
+
+<!-- ============================================================ -->
+<h2>9. Where we differ from the paper <span class="fa">۹. تفاوت‌های ما با مقاله</span></h2>
+<table>
+<tr><th>Topic</th><th>Paper</th><th>Us</th><th class="fa">توضیح فارسی</th></tr>
+<tr><td>Organ, images</td><td>Liver, MR–US</td><td>Kidney, CT–US</td><td class="fa">عضو و نوع تصویر متفاوت است (به‌خاطر دیتاست).</td></tr>
+<tr><td>Ultrasound frames</td><td>Thousands of freehand 2D frames</td><td>11 parallel slices from one 3D volume</td><td class="fa">TRUSTED فقط حجم سه‌بعدی دارد، پس برش‌های موازی بریدیم.</td></tr>
+<tr><td>True pose</td><td>Deformable registration</td><td>Rigid fit to 6 landmarks</td><td class="fa">جواب درست ما از روی 6 لندمارک و به‌صورت صلب است.</td></tr>
+<tr><td>Normalisation in CT network</td><td>Instance norm</td><td>None</td><td class="fa">حذف شد تا تکهٔ سی‌تی و کل سی‌تی توصیف‌گر یکسان بدهند.</td></tr>
+<tr><td>Left–right flip, side prior</td><td>No</td><td>Yes (labelled)</td><td class="fa">این‌ها اضافه‌های ما هستند و جدا گزارش شده‌اند.</td></tr>
+<tr><td>Fine-tuning step</td><td>Yes</td><td>No</td><td class="fa">مرحلهٔ تنظیم دقیق را نساختیم؛ از شروع 45 درجه‌ای هم نجات نمی‌داد.</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2>10. Limitations and what to try next <span class="fa">۱۰. محدودیت‌ها و قدم‌های بعدی</span></h2>
+<div class="en"><span class="tag">ENGLISH</span>
+<p><b>Limitations:</b> small test sets (5 and 12 kidneys; only one of five folds tested); frames are cut from 3D volumes, not real freehand frames; the true pose is rigid and landmark-based; no fine-tuning step.</p>
+<p><b>Next steps:</b> (1) cut training frames at many angles and positions, not only 11 parallel slices — this targets the most likely cause; (2) show the other kidney during training as a "wrong answer"; (3) more patients or pre-training; (4) test all 5 folds; (5) add a fine-tuning step once the first guess is close enough.</p></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p><b>محدودیت‌ها:</b> مجموعه‌های تست کوچک‌اند (5 و 12 کلیه؛ فقط یکی از پنج fold تست شد)؛ فریم‌ها از حجم سه‌بعدی بریده شده‌اند، نه فریم‌های واقعی دستی؛ پوز واقعی صلب و بر پایهٔ لندمارک است؛ مرحلهٔ تنظیم دقیق نداریم.</p>
+<p><b>قدم‌های بعدی:</b> (1) بریدن فریم‌های آموزشی با زاویه‌ها و مکان‌های زیاد، نه فقط 11 برش موازی — این مستقیماً محتمل‌ترین دلیل را هدف می‌گیرد؛ (2) نشان دادن کلیهٔ دیگر در آموزش به‌عنوان «جواب غلط»؛ (3) بیماران بیشتر یا پیش‌آموزش؛ (4) تست هر 5 fold؛ (5) اضافه کردن مرحلهٔ تنظیم دقیق وقتی حدس اول به‌اندازهٔ کافی نزدیک شد.</p></div>
+
+<!-- ============================================================ -->
+<h2>11. A 1-minute version for your talk <span class="fa">۱۱. نسخهٔ یک‌دقیقه‌ای برای ارائه</span></h2>
+<div class="en"><span class="tag">ENGLISH</span>
+<p>"We want to know where a live ultrasound slice sits inside a patient's CT. We rebuilt Markova's method: a network describes 10 mm cells in both images, we match them, and RANSAC turns the matches into a pose. Success means within 25 degrees and 25 millimetres. On the patients it trained on, the model reaches 100%. On new patients it reaches at most 2 of 12 kidneys, and its rotation is about as good as always guessing the average orientation. Sharper targets, flips and a wider view all improved training only. Our conclusion is that 28 patients with 11 parallel slices each is too little variety, not that the network is too small."</p></div>
+<div class="fa-block"><span class="tag">فارسی</span>
+<p>«می‌خواهیم بدانیم یک برش زندهٔ سونوگرافی کجای سی‌تی بیمار است. روش Markova را بازسازی کردیم: یک شبکه سلول‌های 10 میلی‌متری را در هر دو تصویر توصیف می‌کند، آن‌ها را با هم تطبیق می‌دهیم، و RANSAC تطابق‌ها را به یک پوز تبدیل می‌کند. موفقیت یعنی خطای کمتر از 25 درجه و 25 میلی‌متر. روی بیمارانی که با آن‌ها آموزش دیده، مدل به 100٪ می‌رسد. روی بیماران جدید حداکثر 2 از 12 کلیه موفق است و چرخشش تقریباً مثل این است که همیشه جهت میانگین را حدس بزنیم. هدف تیزتر، برگرداندن تصویر و دید پهن‌تر فقط آموزش را بهتر کردند. نتیجهٔ ما این است که 28 بیمار با 11 برش موازی برای هر کدام، تنوع کافی ندارد؛ مشکل کوچک بودن شبکه نیست.»</p></div>
+
+</body>
+</html>

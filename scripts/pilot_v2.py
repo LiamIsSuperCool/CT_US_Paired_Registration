@@ -43,7 +43,18 @@ Success criteria (fixed before the run):
 
 Note: the loss values are not comparable with the earlier runs (a sharper target has a lower floor).
 
-Run from the project root (about 5 h on the 12 GB card):
+--network wide (added after the 10k results of pilot_fold1_v2: sharp target and flip did not help
+held-out kidneys, and the model still confused the two kidneys): the same recipe with
+networks.WideDescriptorModel. One CT descriptor then sees 215 mm instead of 85 mm, the US descriptors
+the whole frame. To keep "crop = whole CT" exact it trains on 288^3 crops with origins on multiples
+of 16 voxels and drops 11 cells at crop faces inside the CT (see networks.py). A distractor crop
+must leave at least 16 in-fan US cells outside the crop, so the sink is still trained. The default,
+--network local, is the run described above, unchanged.
+    nohup .venv/bin/python -W ignore scripts/pilot_v2.py --network wide --run-name pilot_fold1_v2_wide > outputs/pilot_fold1_v2_wide.log 2>&1 &
+(In the per-frame CSV the "rank ... crop" and "outside 224 window" columns still refer to a 224^3
+window; they are diagnostics only.)
+
+Run from the project root (about 4.5 h on the 12 GB card):
     nohup .venv/bin/python -W ignore scripts/pilot_v2.py --run-name pilot_fold1_v2 > outputs/pilot_fold1_v2.log 2>&1 &
 Quick check that it trains (no evaluation):
     .venv/bin/python -W ignore scripts/pilot_v2.py --run-name pilot_v2_sanity --steps 200 --no-evaluation
@@ -213,6 +224,8 @@ def main():
     parser.add_argument("--resume", type=Path, help="checkpoint of this run to continue from")
     parser.add_argument("--no-evaluation", action="store_true", help="train only (quick check)")
     parser.add_argument("--full-precision", action="store_true", help="float32 encoders in training (3x slower)")
+    parser.add_argument("--network", choices=["local", "wide"], default="local",
+                        help="local: networks.DescriptorModel (85 mm view); wide: WideDescriptorModel (215 mm view)")
     arguments = parser.parse_args()
     output = g.PROJECT_ROOT / "outputs" / "runs" / arguments.run_name
     if (output / "summary.txt").exists() and arguments.resume is None:
@@ -230,6 +243,13 @@ def main():
               f"{FRAMES_PER_UPDATE} frames per update | lr warm-up {WARM_UP} to {LEARNING_RATE:g}, cosine to "
               f"{FINAL_LEARNING_RATE:g} | AdamW weight decay {WEIGHT_DECAY:g} | {arguments.steps} updates | seed {SEED} | "
               f"encoders {'float32' if arguments.full_precision else 'mixed precision'} in training, matching and loss float32")
+    crop_settings = {}
+    if arguments.network == "wide":
+        crop_settings = {"crop": n.WIDE_CROP, "band_cells": n.WIDE_BAND_CELLS, "origin_step": n.WIDE_ORIGIN_STEP,
+                         "distractor_min_sink_rows": n.WIDE_DISTRACTOR_MIN_SINK_ROWS}
+        recipe += (f" | wide network (CT view 215 mm, {n.WIDE_CROP}^3 crops, {n.WIDE_BAND_CELLS} cells dropped at "
+                   f"inner crop faces, origins on multiples of {n.WIDE_ORIGIN_STEP}, distractor crops need >= "
+                   f"{n.WIDE_DISTRACTOR_MIN_SINK_ROWS} sink rows)")
     (output / "split.txt").write_text(f"training ({len(training)}): {' '.join(training)}\n"
                                       f"held out ({len(held_out)}): {' '.join(held_out)}\n"
                                       f"training reference ({len(reference)}): {' '.join(reference)}\n")
@@ -238,7 +258,7 @@ def main():
     torch.cuda.set_per_process_memory_fraction(GPU_MEMORY_SHARE)
     n.deterministic()
     torch.manual_seed(SEED)
-    model = n.DescriptorModel().cuda()
+    model = (n.WideDescriptorModel() if arguments.network == "wide" else n.DescriptorModel()).cuda()
     scaler = torch.amp.GradScaler("cuda", enabled=not arguments.full_precision)
     optimiser = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
     first_step = 1
@@ -253,12 +273,14 @@ def main():
     else:
         say(f"Pilot v2 (outer test fold {pilot.OUTER_TEST_FOLD} untouched; split and evaluation as scripts/pilot.py)")
         say(f"  recipe: {recipe}")
+        say(f"  network: {arguments.network}, {sum(q.numel() for q in model.parameters()):,} parameters")
         say(f"  training: {len(training)} kidneys, {len({k[:3] for k in training})} patients")
         say(f"  held out: {' '.join(held_out)}  |  training reference: {' '.join(reference)}")
         say("  constant-orientation baseline to beat on held-out kidneys: rotation median 43 deg (right), 69 deg (left)")
         say("")
 
-    sampler = s.TrainingSampler(training, SEED, flip_share=FLIP_SHARE, beta=BETA_PER_CELL, cutoff_cells=CUTOFF_CELLS)
+    sampler = s.TrainingSampler(training, SEED, flip_share=FLIP_SHARE, beta=BETA_PER_CELL, cutoff_cells=CUTOFF_CELLS,
+                                **crop_settings)
     loader = DataLoader(Updates(sampler, first_step, arguments.steps), batch_size=None, shuffle=False,
                         num_workers=DATA_WORKERS, collate_fn=lambda examples: examples, prefetch_factor=2)
     # a resumed run keeps the rows already written (log, evaluations) and adds to them
@@ -289,7 +311,8 @@ def main():
         if step in EVALUATE_AT or step == arguments.steps:
             o.write_csv(output / "log.csv", log)
             torch.save({"model": model.state_dict(), "optimiser": optimiser.state_dict(), "step": step,
-                        "training_kidneys": training, "recipe": recipe, "scaler": scaler.state_dict()}, output / f"model_{step // 1000}k.pt")
+                        "training_kidneys": training, "recipe": recipe, "scaler": scaler.state_dict(),
+                        "network": arguments.network}, output / f"model_{step // 1000}k.pt")
             if arguments.no_evaluation:
                 continue
             # The largest whole CT (398) needs 9.3 GB of the 12 GB card: release training memory first

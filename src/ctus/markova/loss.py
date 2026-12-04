@@ -94,6 +94,15 @@ def soft_targets(mapped_voxels, kept_low, kept_cells, crop_voxels, beta=BETA_PER
     return weights, matched, ~inside_crop
 
 
+def row_status(mapped_voxels, kept_low, kept_cells, crop_voxels):
+    """The matched and sink masks of soft_targets without building the weights (cheap; used by the
+    sampler to test many candidate crops)."""
+    kept_low, kept_cells = np.asarray(kept_low), np.asarray(kept_cells)
+    inside_crop = np.all((mapped_voxels >= -0.5) & (mapped_voxels < np.asarray(crop_voxels) - 0.5), axis=1)
+    cell = np.floor((mapped_voxels + 0.5) / CELL).astype(int) - kept_low
+    return inside_crop & np.all((cell >= 0) & (cell < kept_cells), axis=1), ~inside_crop
+
+
 def matching_loss(us_descriptors, ct_descriptors, alpha, in_fan, weights, matched, sink):
     """
     us_descriptors (256, D) for all US cells; ct_descriptors (C, D); in_fan (256,) bool;

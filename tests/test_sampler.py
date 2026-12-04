@@ -15,6 +15,9 @@ kidney masks (scripts/build_frames.py, build_ct_cache.py, build_training_targets
   7. flip: mirrored image, same crop, every US cell still on the same CT point, pose differs by
      exactly 180 degrees about the beam axis
   8. flip and the sharp target are off by default (old runs replay); when on they do what they say
+  9. frames_dir: the default is the fixed sweep (planes 0-10, old runs replay); with
+     s.VARIED_FRAMES the planes come from Data/frames_varied (scripts/build_frames_varied.py),
+     with the image, masks and ground-truth pose of that file
 
 Run from the project root:
     .venv/bin/python tests/test_sampler.py
@@ -166,6 +169,29 @@ def test_options_off_by_default_and_sharp_target():
             assert np.allclose(rows.max(axis=1), 1.0)
             assert np.all(c["weights"][~c["matched"]] == 0)
     assert 0 < flips < 12
+
+
+def test_varied_frames_option():
+    """Default = fixed sweep, unchanged; frames_dir=s.VARIED_FRAMES draws from the varied planes."""
+    kidneys = ["701R", "418L"]
+    old, same = s.TrainingSampler(kidneys, seed=3), s.TrainingSampler(kidneys, seed=3, frames_dir=s.FRAMES)
+    varied = s.TrainingSampler(kidneys, seed=3, frames_dir=s.VARIED_FRAMES)
+    planes = []
+    for step in range(12):
+        a, b, c = old(step), same(step), varied(step)
+        assert 0 <= a["plane"] < 11 and a["plane"] == b["plane"] and np.array_equal(a["us"], b["us"])
+        assert c["kidney"] == a["kidney"]
+        planes.append(c["plane"])
+        stored = np.load(s.VARIED_FRAMES / f"{c['kidney']}.npz")
+        assert 0 <= c["plane"] < len(stored["images"])
+        # the ground-truth pose is the reference transform times the stored frame geometry
+        expected = g.reference_transform(c["kidney"]) @ s.frame_to_us(stored["pixel_to_world"][c["plane"]])
+        assert np.allclose(c["frame_to_ct"], expected)
+        # without augmentation the example is the stored frame (same fan, same picture after normalising)
+        plain = varied.example(c["kidney"], c["plane"], "positive", np.random.default_rng(0), augment=False)
+        assert np.array_equal(plain["valid"], stored["valid"][c["plane"]])
+        assert np.array_equal(plain["us"], s.n.normalise_us(stored["images"][c["plane"]], stored["valid"][c["plane"]]))
+    assert max(planes) >= 11, "the varied sampler never left the first 11 planes"
 
 
 if __name__ == "__main__":
