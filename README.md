@@ -73,41 +73,41 @@ The objective is to determine whether additional anatomical context improves reg
 Registration accuracy is evaluated using rotation error, displacement error and the percentage of registrations within 25° and 25 mm.
 
 ### Source Files
-__rebuild_00_overview.ipynb__: Summarizes the training runs, configurations and experimental outcomes.
+'rebuild_00_overview.ipynb': Summarizes the training runs, configurations and experimental outcomes.
 
-__rebuild_01_overfit_one_kidney.ipynb__: Evaluates oracle registration and the four single-kidney training experiments.
+'rebuild_01_overfit_one_kidney.ipynb': Evaluates oracle registration and the four single-kidney training experiments.
 
-__rebuild_02_pilot_v1_paper_recipe.ipynb__: Analyzes the original training configuration and extended training from 30,000 to 60,000 updates.
+'rebuild_02_pilot_v1_paper_recipe.ipynb': Analyzes the original training configuration and extended training from 30,000 to 60,000 updates.
 
-__rebuild_03_two_kidneys_side_prior.ipynb__: Investigates opposite-kidney matching and evaluates the side prior.
+'rebuild_03_two_kidneys_side_prior.ipynb': Investigates opposite-kidney matching and evaluates the side prior.
 
-__rebuild_04_pilot_v2_sharp_target_flip.ipynb__: Explains the revised loss, augmentation and learning-rate schedule and analyzes their results.
+'rebuild_04_pilot_v2_sharp_target_flip.ipynb': Explains the revised loss, augmentation and learning-rate schedule and analyzes their results.
 
-__rebuild_05_wide_context_network.ipynb__: Compares the original and wider descriptor networks.
+'rebuild_05_wide_context_network.ipynb': Compares the original and wider descriptor networks.
 
-__debug_behaviours.ipynb__: Provides exploratory image, landmark, slice-generation and spatial transformation validation.
+'debug_behaviours.ipynb': Provides exploratory image, landmark, slice-generation and spatial transformation validation.
 
-__markova/networks.py__: Defines the standard and wide-context US and CT descriptor networks.
+'markova/networks.py': Defines the standard and wide-context US and CT descriptor networks.
 
-__markova/matching.py__: Implements descriptor matching, dual-softmax and unmatched correspondence handling.
+'markova/matching.py': Implements descriptor matching, dual-softmax and unmatched correspondence handling.
 
-__markova/loss.py__: Implements Markova-inspired spatial correspondence supervision.
+'markova/loss.py': Implements Markova-inspired spatial correspondence supervision.
 
-__markova/pose.py__: Implements rigid pose estimation, RANSAC and registration error calculations.
+'markova/pose.py': Implements rigid pose estimation, RANSAC and registration error calculations.
 
-__markova/sampler.py__: Handles training crop selection, frame sampling and data augmentation.
+'markova/sampler.py': Handles training crop selection, frame sampling and data augmentation.
 
-__markova/geometry.py__: Handles reference transformations and physical coordinate conversions.
+'markova/geometry.py': Handles reference transformations and physical coordinate conversions.
 
-__markova/frames.py__: Implements US frame extraction and frame geometry.
+'markova/frames.py': Implements US frame extraction and frame geometry.
 
-__markova/ct_cache.py__: Handles cached CT volumes.
+'markova/ct_cache.py': Handles cached CT volumes.
 
-__dataset.py__: Discovers paired TRUSTED images.
+'dataset.py': Discovers paired TRUSTED images.
 
-__registration.py__: Implements landmark-based registration.
+'registration.py': Implements landmark-based registration.
 
-__validation.py__: Validates dataset geometry and landmark consistency.
+'validation.py': Validates dataset geometry and landmark consistency.
 
 ## Model B: 
 Running models is done through the Jupyter notebooks in the notebooks folder. The notebooks are relatively light as each model has its behaviours separated into Python scripts throughout the project. To determine which behaviours are most important to the individual model, you must go to that model's section below.
@@ -141,36 +141,36 @@ __Experiment 8 - Pose-aware Ranking Loss (Steps 17–19)__: Introduces an additi
 All files are relative to the path __src/ctus__.
 This list is a collection of the most important source files for Model B:
 
-__preprocessing/slice_generator.py__: Generates randomized 2D US slices and their spatial metadata.
+'preprocessing/slice_generator.py': Generates randomized 2D US slices and their spatial metadata.
 
-__preprocessing/ct_preprocessing.py__: Loads and preprocesses native-resolution CT volumes and extracts CT patches.
+'preprocessing/ct_preprocessing.py': Loads and preprocesses native-resolution CT volumes and extracts CT patches.
 
-__data/pair.py__: Establishes paired image geometry and reference transformations.
+'data/pair.py': Establishes paired image geometry and reference transformations.
 
-__data/paired_dataset.py__: Constructs training samples and patient-level dataset splits.
+'data/paired_dataset.py': Constructs training samples and patient-level dataset splits.
 
-__data/global_negative_dataset.py__: Samples spatially separated negative CT patches.
+'data/global_negative_dataset.py': Samples spatially separated negative CT patches.
 
-__data/hard_negative_dataset.py__: Generates candidate patches for hard-negative mining.
+'data/hard_negative_dataset.py': Generates candidate patches for hard-negative mining.
 
-__models/markova/markova_encoders.py__: Defines the 2D US and 3D CT descriptor networks.
+'models/markova/markova_encoders.py': Defines the 2D US and 3D CT descriptor networks.
 
-__models/markova/markova_matching.py__: Implements descriptor similarity and dual-softmax matching.
+'models/markova/markova_matching.py': Implements descriptor similarity and dual-softmax matching.
 
-__models/markova/markova_spatial_loss.py__: Calculates the spatial correspondence loss.
+'models/markova/markova_spatial_loss.py': Calculates the spatial correspondence loss.
 
-__models/markova/markova_contrastive_loss.py__: Calculates the contrastive learning loss.
+'models/markova/markova_contrastive_loss.py': Calculates the contrastive learning loss.
 
-__models/markova/markova_hard_negative_mining.py__: Ranks and selects confusing negative candidates.
+'models/markova/markova_hard_negative_mining.py': Ranks and selects confusing negative candidates.
 
-__models/markova/markova_pose_ranking.py__: Implements pose-aware ranking loss.
+'models/markova/markova_pose_ranking.py': Implements pose-aware ranking loss.
 
-__models/markova/markova_run_utils.py__: Provides training utilities, RANSAC and geometric calculations.
+'models/markova/markova_run_utils.py': Provides training utilities, RANSAC and geometric calculations.
 
-__training/train_markova.py__: Controls model training and checkpoint generation.
+'training/train_markova.py': Controls model training and checkpoint generation.
 
-__evaluation/evaluate_markova.py__: Performs global registration and evaluates predicted transformations.
+'evaluation/evaluate_markova.py': Performs global registration and evaluates predicted transformations.
 
-__evaluation/ct_sliding_window.py__: Extracts descriptors across complete CT volumes.
+'evaluation/ct_sliding_window.py': Extracts descriptors across complete CT volumes.
 
-__evaluation/geometry_topk.py__: Implements multi-candidate geometric pose estimation.
+'evaluation/geometry_topk.py': Implements multi-candidate geometric pose estimation.
