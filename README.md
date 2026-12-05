@@ -1,3 +1,5 @@
+__Github Link__: https://github.com/LiamIsSuperCool/CT_US_Paired_Registration
+
 # Start-up instructions
 The following instructions allow you to set up and run the project:
 1. If you have not already done this for your computer, install the package manager. This only needs to be done once per computer
