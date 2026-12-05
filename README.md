@@ -116,7 +116,7 @@ Running models is done through the Jupyter notebooks in the notebooks folder. Th
 Model B is stored in the branch named ModelB located here: https://github.com/LiamIsSuperCool/CT_US_Paired_Registration/tree/ModelB.
 
 ### Instructions
-In order to run Model B, you must first open the main_notebook.ipynb
+In order to run Model B, you must first open the `main_notebook.ipynb`
 
 ### Experiments
 __Dataset Creation (Step 1)__: This step creates the dataset of 2D ultrasound images from the TRUSTED 3D volume. This process takes a long time to generate depending on the number of slices per US volume you make.
