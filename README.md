@@ -1,5 +1,7 @@
 __Github Link__: https://github.com/LiamIsSuperCool/CT_US_Paired_Registration
 
+**Final report (PDF):** [CT_US_Registration_Final_Report.pdf](CT_US_Registration_Final_Report.pdf)
+
 # Start-up instructions
 The following instructions allow you to set up and run the project:
 1. If you have not already done this for your computer, install the package manager. This only needs to be done once per computer
